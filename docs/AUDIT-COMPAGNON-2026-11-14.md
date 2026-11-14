@@ -4,6 +4,12 @@ Date : 14 novembre 2026. Périmètre : client `rust-native` (0.5.0), addon `addo
 Audit en lecture seule : aucun fichier source modifié, aucun commit, rien de publié.
 Tout ce qui suit est une **proposition** ; rien n'est lancé sans validation de Brice.
 
+> **Mise à jour du 14 novembre 2026 (après publication des 0.5.1 et 0.5.2).** La feuille de route (2.5), les
+> décisions (4) et quelques lignes de la section 2 ont été révisées : la 0.5.2 a servi aux noms d'objets
+> AHledger, et des recherches sur WoW Forever ont changé plusieurs hypothèses (nouvelle section 2.6).
+> Les sections 1 et 3 sont laissées telles qu'écrites ; la section 3 est réalisée
+> ([CORRECTIF-AHLEDGER-0.5.1.md](CORRECTIF-AHLEDGER-0.5.1.md), [CORRECTIF-AHLEDGER-0.5.2.md](CORRECTIF-AHLEDGER-0.5.2.md)).
+
 Sommaire :
 
 1. [Optimisations](#1-optimisations)
@@ -63,6 +69,9 @@ ambiance en OGG (3 Mo, S).
    que WoW tourne, et 10 fois par seconde le reste du temps. C'est la première cause probable des 18,5 %
    d'un cœur en vocal. Correctif : redessiner sur événement, garder 30 à 50 ms pour les seules vues à vumètre,
    250 ms ou plus fenêtre en arrière-plan. **S, gain le plus rentable de l'audit.**
+   *Mise à jour : faux tel quel. Le son (micro, voix reçue, musique) est relayé par cette boucle ; il faut
+   d'abord sortir la pompe audio sur un fil dédié. Effort M, reporté en 0.5.4
+   ([CADRAGE-0.5.3.md](CADRAGE-0.5.3.md), lot C).*
 2. **Sauvegarde toutes les 5 s sur le fil d'interface** — [main.rs:1169](../src/main.rs:1169) sérialise et
    synchronise `client.json` (jusqu'à environ 6 Mo) sans vérifier s'il a changé. Correctif : marqueur de
    modification, écriture sur un fil dédié. S.
@@ -172,6 +181,8 @@ La part incompressible : libwebrtc et ses 20 à 30 fils en vocal.
    appelle des API de type moderne (`C_Container`, `C_TradeSkillUI`, `C_AuctionHouse`), protégées par `pcall`.
    Si Forever n'expose que les API classiques, sacs, recettes et prix remontent vides avec un simple
    avertissement. [ADDON-PROTOTYPE.md](ADDON-PROTOTYPE.md) reconnaît que la validation en jeu reste à faire.
+   *Mise à jour : Forever utilise l'API moderne (voir 2.6) ; le risque est donc faible, mais la validation
+   en jeu reste à faire.*
 2. **Pas de temps réel côté jeu** (voir 2.3).
 3. **Aucune mémoire de groupe sur le serveur** hors calendrier.
 4. **Calendrier rigide** : 5 places seulement, pas de remplaçants ni de « peut-être », pas de modification,
@@ -198,7 +209,7 @@ La part incompressible : libwebrtc et ses 20 à 30 fils en vocal.
 
 | # | Fonction | Intérêt pour le groupe | Effort | Fichiers | Dépendances |
 |---|---|---|---|---|---|
-| 0 | **Valider l'addon en jeu sur Forever** (`/dump GetBuildInfo()`, un relevé réel), replis vers les API classiques si besoin | Tout le reste en dépend | S à M | `addon/LaTaverne/*.lua`, `addon/tests` | Une séance en jeu |
+| 0 | **Valider l'addon en jeu sur Forever** : commande `/taverne diag` (API présentes, addons chargés, essai de message d'addon en monde ouvert), un relevé réel, remplacement de `GetItemInfo` par `C_Item.GetItemInfo` | Tout le reste en dépend | S | `addon/LaTaverne/*.lua`, `addon/tests` | Une séance en jeu |
 | 1 | Actualisation automatique du calendrier (à l'ouverture, puis par minute ou sur message « calendrier modifié ») | Chacun voit les inscriptions sans y penser | S | `ui_calendar.rs`, `protocol.rs`, `network.rs` | Serveur, facultatif |
 | 2 | Inscriptions sans faux conflit : révision vérifiée seulement pour modifier ou annuler | Plus de « Actualisez… » à plusieurs | S | `adventures.rs:140-193` | Serveur |
 | 3 | Rappels Windows 60 et 15 minutes avant une sortie (notification, son, barre des tâches) | Personne ne rate la sortie | S à M | nouveau `src/reminders.rs`, `main.rs`, `Cargo.toml` (`windows-sys`) | Application lancée |
@@ -213,7 +224,10 @@ La part incompressible : libwebrtc et ses 20 à 30 fils en vocal.
 | 12 | **Marges de fabrication** dans l'Atelier, d'après `/v1/crafting` d'AHledger | « Que fabriquer ce soir » | M | `market_web.rs`, `ui_craft.rs` | Après la 0.5.1 ; conditions AHledger |
 | 13 | Prix AHledger en jeu : l'addon lit `AHledgerAPI` si l'addon AHledger est présent | Prix dans les infobulles sans requête | S | `Economy.lua`, `.toc` (`OptionalDeps`) | Addon AHledger ; ne pas archiver ces prix dans le relevé |
 | 14 | Surcouche « qui parle » : petite fenêtre toujours au premier plan (WoW en fenêtré plein écran) | Savoir qui parle sans quitter le jeu | M | `main.rs` (fenêtre secondaire), `ui_roster.rs` | Aucune |
-| 15 | Suivi du groupe en direct dans le jeu, par messages d'addon | Le seul direct possible côté jeu | M à L | nouveau `addon/LaTaverne/Comm.lua`, `Interface.lua` | Addon seul |
+| 15 | Suivi du groupe en direct dans le jeu, par messages d'addon : quêtes en commun, niveaux, zone. **Monde ouvert seulement** : Blizzard bloque les messages d'addon en donjon et en raid (2.6) | Utile pour le leveling à plusieurs, sans effet en instance | M à L | nouveau `addon/LaTaverne/Comm.lua`, `Interface.lua` | Idée 0 (essai de message d'addon) |
+| 21 | Quêtes et leveling du groupe dans le relevé : journal de quêtes du jeu (`C_QuestLog`), niveau, expérience ; quêtes en commun et écart de niveaux affichés dans l'application | « Tu en es où », quel donjon faire ensemble | M | `LaTaverne.lua`, `addon.rs`, `addon_view.rs`, `ui_friend.rs` | Idée 0 ; mémoire serveur pour les amis hors ligne |
+| 22 | Sources créditées : source portée par chaque donnée du relevé, page « Sources et remerciements » (application, README, addon), fonction qui s'efface si l'addon tiers manque | Règle demandée par Brice ; dépôt public | S | `LaTaverne.lua`, `addon_view.rs`, `README.md` | Aucune |
+| 23 | Annonces vocales par la synthèse de Windows (sortie dans 15 minutes, arrivée d'un ami) et baisse du jukebox quand quelqu'un parle | Information sans quitter le jeu, y compris en raid | M | `music.rs`, `audio.rs`, nouveau `src/announce.rs` | Aucune |
 | 16 | Salons vocaux par sortie ou par raid | Deux groupes en parallèle | M à L | `server/api.rs:20`, `network.rs`, `ui_room.rs` | Serveur, LiveKit |
 | 17 | Notes de donjon et stratégies partagées | Mémoire du groupe | M | module du type d'`adventures.rs`, `addon_view.rs`, `server/api.rs` | Serveur |
 | 18 | Liste de souhaits et attribution du butin par sortie | Moins de discussions sur le butin | M | `shared_adventures.rs`, `ui_calendar.rs`, `model.rs` (`parse_loot`) | Serveur |
@@ -223,33 +237,89 @@ La part incompressible : libwebrtc et ses 20 à 30 fils en vocal.
 Le jukebox mérite une remarque à part : `yt-dlp` et `ffmpeg` ne sont pas signés par leurs éditeurs et resteront
 bloqués par Smart App Control chez les amis concernés, même une fois l'EXE signé par SignPath. Voir 1.1.
 
-### 2.5 Feuille de route proposée
+### 2.5 Feuille de route proposée (révisée le 14 novembre 2026)
 
-**0.5.1 — AHledger utilisable** (section 3). Rien d'autre, pour publier vite.
+**Fait.** 0.5.1 — AHledger utilisable (section 3). 0.5.2 — noms des objets AHledger, recherche par nom,
+heure locale. Les deux sont publiées sur le canal de mise à jour.
 
-**0.5.2 — fiabiliser, gains rapides**
+**0.5.3 — échéances et filet de sécurité.** Petite version, à publier avant le 10 décembre 2026.
 
-1. Idée 0 : validation de l'addon en jeu. Bloquant pour tout ce qui lit le jeu.
-2. Idées 1 et 2 : calendrier vivant et sans faux conflit.
-3. Idées 3 et 4 : rappels Windows et annonces Discord.
-4. Idée 5 : raccourci vocal robuste, avec essai réel.
-5. Mise à niveau de l'addon (version, écarts de documentation), début de l'idée 6.
+1. AHledger : espacer les requêtes de 2,5 s au lieu de 2 s (2 s donne exactement le plafond de 30 par
+   minute). Le retrait du 30 jours en mode web est déjà fait depuis la 0.5.1.
+   Détail de la version : [CADRAGE-0.5.3.md](CADRAGE-0.5.3.md).
+2. Action 2 du tableau 1.6 : protection de `client.json`. L'action 1 (rafraîchissement) est reportée en
+   0.5.4 : elle exige de sortir d'abord la pompe audio de la boucle d'affichage.
+3. Idée 0 : commande `/taverne diag`, correction de `GetItemInfo`, addon passé à la version de l'application.
+4. Idée 22 : sources créditées.
+5. Hors code : essai de `yt-dlp` sur le VPS avec trois ou quatre liens, pour décider du jukebox (1.1).
 
-**0.6 — la mémoire partagée du groupe** (palier 🔴 Structurant : schéma serveur)
+**0.5.4 — sorties et vocal.** Rien ici ne dépend de l'addon. *Codée le 14 novembre 2026, sauf la pompe
+audio et le jukebox : voir [NOUVEAUTES-0.5.4.md](NOUVEAUTES-0.5.4.md). La 0.5.3, jamais publiée, y est incluse.*
 
-1. Idée 7 : calendrier étendu.
-2. Idée 8, puis idée 9 : répertoire des recettes et demandes de fabrication.
-3. Idées 6 et 10 : préparation de sortie.
-4. Idées 12 et 13 : marges et prix AHledger.
+1. Idées 1 et 2 : calendrier vivant et sans faux conflit.
+2. Idées 3 et 4 : rappels Windows et annonces Discord.
+3. Idée 5 : raccourci vocal robuste, avec essai réel WoW au premier plan.
+4. Action 4 du tableau 1.6 : reconnexion automatique et fermeture propre du salon. Avec elle, l'action 1 :
+   pompe audio sur un fil dédié, puis affichage ralenti. À valider à deux en vocal réel.
+5. Jukebox selon le résultat de l'essai : flux par le VPS, sinon téléchargement à la demande.
+
+**0.5.5 — pompe audio** (palier 🔴 : chemin de la voix). Sortir le relais du son de la boucle d'affichage
+sur un fil dédié, puis ralentir l'affichage ; périphériques audio (action 7). À faire seule et à valider à
+deux en vocal réel, après les essais de la 0.5.4.
+
+**0.6 — la mémoire partagée du groupe** (palier 🔴 Structurant : schéma serveur). *Découpée en cinq tranches
+dans [CADRAGE-0.6.md](CADRAGE-0.6.md) ; la 0.6.0 (répertoire des recettes) est codée le 14 novembre 2026,
+voir [NOUVEAUTES-0.6.0.md](NOUVEAUTES-0.6.0.md).*
+
+1. Idée 8, puis idée 9 : répertoire des recettes et demandes de fabrication. C'est la fonction qu'aucun
+   addon existant ne couvre pour un groupe d'amis hors guilde commune (2.6).
+2. Idée 21 : quêtes et leveling du groupe.
+3. Idée 7 : calendrier étendu aux raids.
+4. Idées 6 et 10 : relevé enrichi et préparation de sortie.
+5. Idées 12 et 13 : marges et prix AHledger.
 
 **0.7 — immersion et direct**
 
-1. Idée 14 : surcouche « qui parle ».
-2. Idées 11 et 15 : rappel en jeu et suivi de groupe par messages d'addon.
-3. Idées 16 à 20, selon l'envie du groupe.
+1. Idée 14 : surcouche « qui parle ». Idée 23 : annonces vocales. Ce sont les seuls directs possibles en raid.
+2. Idée 15 : suivi de groupe par messages d'addon, en monde ouvert, si l'essai de l'idée 0 est concluant.
+3. Idée 11 : rappel et liste de préparation en jeu.
+4. Idées 16 à 20, selon l'envie du groupe.
 
 Chaque ajout côté serveur reprend le modèle éprouvé de `calendar.json` (verrou, révision, validation bornée,
 écriture atomique), et toute donnée publiée reste une projection volontaire.
+
+### 2.6 Constats sur WoW Forever (recherches du 14 novembre 2026)
+
+Sources : sites de guides tiers, Warcraft Wiki, dépôts GitHub et pages CurseForge des addons. Aucune
+documentation Blizzard lue directement, rien vérifié en jeu.
+
+- **Le jeu** : officiel Blizzard, sorti le 4 novembre 2026, niveau maximum 60, interface `16001`, addons dans
+  `World of Warcraft\_forever_\Interface\AddOns\`.
+- **API moderne** (base Midnight 12.1.5) : les familles `C_*` qu'appelle notre addon existent. Les anciens
+  globaux (`GetItemInfo`, `GetSpellInfo`, `GetNumSkillLines`) sont signalés absents ; un seul nous concerne,
+  [Economy.lua:15](../addon/LaTaverne/Economy.lua:15). Les addons Classic Era ne se chargent pas.
+- **Messages d'addon bloqués en instance** (donjons, raids), et **données de combat masquées** (vie des
+  unités, journal de combat). Pas d'aide de combat possible ; pas de direct jeu-à-jeu en raid.
+- **Quêtes** : Questie 12.9.0 a une version Forever. Licence GPLv3, « tous droits réservés » en cas de doute :
+  sa base ne doit jamais entrer dans notre dépôt MIT. Son API publique (`Questie.API`) ne donne que l'état
+  « prêt », les mises à jour de quêtes et une icône d'objectif, pas de coordonnées. Guidelime (gratuit) et
+  RestedXP (payant au-delà du niveau 20 environ) font le guidage.
+- **Artisanat** : Guildhall (MIT), Guildon (GPLv3) et GuildCrafters répondent à « qui fabrique quoi », mais
+  uniquement par le canal de guilde et entre joueurs connectés.
+- **Raid** : Deadly Boss Mods et BigWigs existent ; WeakAuras n'a pas de version Forever ; le jeu a son propre
+  compteur de dégâts.
+- **Prix** : Auctionator a une version Forever ; l'addon AHledger est « tous droits réservés », on ne lit que
+  `AHledgerAPI`.
+- **Non trouvé** : la page et la licence de ForeverDungeonJournal sous ce nom ; le comportement exact de
+  `SendAddonMessage` en instance (échec silencieux ou erreur).
+
+Ligne de conduite qui en découle :
+
+1. Notre addon reste le seul obligatoire et lit d'abord ce que le jeu donne lui-même.
+2. Les addons tiers sont des sources facultatives : lus s'ils sont présents, jamais recopiés, toujours
+   crédités (idée 22).
+3. On ne refait pas le guidage de quête ; La Taverne apporte la couche de groupe.
+4. En raid, tout passe par l'application et le vocal.
 
 ## 3. AHledger dans l'Atelier : diagnostic et plan 0.5.1
 
@@ -412,6 +482,18 @@ Palier de risque proposé : 🟡 Standard (réseau tiers, conditions d'usage à 
   dépasse `max-age` » et « toujours un essai réel d'une API tierce avant publication ».
 
 ## 4. Décisions attendues de Brice
+
+**État au 14 novembre 2026, après les 0.5.1 et 0.5.2.** Les décisions 1 et 2 ci-dessous sont soldées (0.5.1
+publiée). Restent ouvertes :
+
+- **A. Contenu de la 0.5.3** tel que proposé en 2.5 ?
+- **B. Historique 30 jours** (ancienne décision 3) : soldée, il est déjà retiré du mode web depuis la 0.5.1.
+- **C. Jukebox** (ancienne décision 4) : faire l'essai de `yt-dlp` sur le VPS ?
+- **D. Séance en jeu** (ancienne décision 5) : quand lancer `/taverne diag` et faire un relevé réel ?
+- **E. Ordre des 0.6 et 0.7** : artisanat et quêtes d'abord (proposé), ou vocal et surcouche d'abord ?
+- **F. Sources créditées** : la ligne de conduite de 2.6 convient-elle telle quelle ?
+
+Liste d'origine, pour mémoire :
 
 1. **Feu vert pour la 0.5.1 AHledger** (étapes 1 à 5 ; l'étape 6 en option) ?
 2. **Durée de cache** : plancher de 60 s compté à la réception, borné par `max-age` (recommandé), ou lecture

@@ -12,7 +12,11 @@ local function idFromLink(link)
 end
 local function validID(id) return type(id) == "number" and id > 0 and id < 1000000000 and id == math.floor(id) end
 local function itemName(id, link)
-    return (type(link) == "string" and link:match("%[(.-)%]")) or safe(GetItemInfo, id) or ("Objet " .. id)
+    local name = type(link) == "string" and link:match("%[(.-)%]")
+    -- Modern clients (WoW Forever) only expose the namespaced getter.
+    if not name and C_Item then name = safe(C_Item.GetItemInfo, id) end
+    if not name then name = safe(GetItemInfo, id) end
+    return type(name) == "string" and name ~= "" and name or ("Objet " .. id)
 end
 local function market() return (GetRealmName() or "") .. " / " .. (UnitFactionGroup("player") or "") end
 local function observePrice(id, copper, source, age)

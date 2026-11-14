@@ -4,6 +4,7 @@ use crate::{
     market::{MarketPanel, MarketView},
     model::{self, AppData},
 };
+use crate::group_sync::GroupRow;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -94,6 +95,9 @@ pub struct Workshop {
     loaded: bool,
     writable: bool,
     snapshot_revision: u64,
+    /// Recipes published by friends in the group memory, and their revision.
+    group_rows: Arc<Vec<GroupRow>>,
+    group_revision: u64,
     manual_revision: u64,
     favorite_revision: u64,
     plan_revision: u64,
@@ -134,6 +138,8 @@ impl Default for Workshop {
             loaded: false,
             writable: true,
             snapshot_revision: 0,
+            group_rows: Default::default(),
+            group_revision: 0,
             manual_revision: 0,
             favorite_revision: 0,
             plan_revision: 0,
@@ -287,6 +293,12 @@ impl Workshop {
             self.ingested_revision = Some(stamp);
         }
     }
+    pub fn observe_group(&mut self, rows: Arc<Vec<GroupRow>>, revision: u64) {
+        if self.group_revision != revision {
+            self.group_rows = rows;
+            self.group_revision = revision;
+        }
+    }
     pub fn select_api(&mut self, id: u64) {
         self.selected = format!("api:{id}");
         self.tab = 0;
@@ -436,11 +448,13 @@ impl Workshop {
                 .unwrap_or_default();
         }
         self.catalog.refresh(
-            source_signature(data, self.snapshot_revision),
+            source_signature(data, self.snapshot_revision)
+                ^ self.group_revision.wrapping_mul(0x9e37_79b9_7f4a_7c15),
             &self.saved.market,
             data,
             snapshots,
             &self.saved.prices,
+            &self.group_rows,
         );
         self.valuation.refresh(
             self.snapshot_revision,
@@ -590,6 +604,40 @@ mod tests {
             captured_at: chrono::Utc::now().timestamp(),
             market: "Alpha / Horde".into(),
         }
+    }
+    #[test]
+    fn group_recipes_appear_with_their_owner_and_follow_the_group_revision() {
+        let row = |owner: &str, id: u64| GroupRow {
+            key: format!("group:abc:{owner}:{id}"),
+            owner: format!("{owner} (Lunéa)"),
+            recipe: Recipe {
+                id,
+                name: format!("Bague {id}"),
+                profession: "Joaillerie".into(),
+                item_id: 1000 + id,
+                captured_at: 1_800_000_000,
+                ..Default::default()
+            },
+        };
+        let data = AppData::default();
+        let mut cache = CatalogCache::default();
+        cache.refresh(1, "", &data, &[], &[], &[]);
+        assert!(cache.entries.is_empty());
+        // A new group revision changes the signature and brings the friends' recipes in.
+        let rows = vec![row("Mulgor", 7), row("Thrag", 7), row("Mulgor", 8)];
+        cache.refresh(2, "", &data, &[], &[], &rows);
+        assert_eq!(cache.entries.len(), 3);
+        assert_eq!(cache.owners, ["Mulgor (Lunéa)", "Thrag (Lunéa)"]);
+        assert_eq!(cache.professions, ["Joaillerie"]);
+        let entry = &cache.entries[cache.by_key["group:abc:Mulgor:8"]];
+        assert_eq!(entry.owner_label, "Mulgor (Lunéa) · groupe");
+        assert!(entry.search.contains("bague 8") && entry.search.contains("mulgor"));
+        // Components are not published: the entry must not look like a complete recipe.
+        assert!(!entry.recipe.complete && entry.recipe.reagents.is_empty());
+        // Same signature: nothing is rebuilt.
+        let revision = cache.revision;
+        cache.refresh(2, "", &data, &[], &[], &[]);
+        assert_eq!((cache.revision, cache.entries.len()), (revision, 3));
     }
     #[test]
     fn shopping_aggregates_before_subtracting_shared_stock() {

@@ -307,9 +307,9 @@ impl Workshop {
                                 if ui.add(egui::Label::new(RichText::new(&entry.recipe.name).color(if selected{GOLD}else{TEXT}).strong()).truncate().sense(Sense::click())).on_hover_text(&entry.recipe.name).clicked(){self.selected=entry.key.clone();self.crafts=1;}
                                 ui.add(egui::Label::new(RichText::new(&entry.profession_label).size(12.).color(MUTED)).truncate());
                             });
-                            cell(ui,widths[2],row_height-8.,|ui|{truncate(ui,&entry.owner_label);quiet(ui,if entry.api_id.is_some(){"Fiche · connue"}else{"Relevé addon"});});
+                            cell(ui,widths[2],row_height-8.,|ui|{truncate(ui,&entry.owner_label);quiet(ui,if entry.api_id.is_some(){"Fiche · connue"}else if entry.key.starts_with("group:"){"Mémoire du groupe"}else{"Relevé addon"});});
                             cell(ui,widths[3],row_height-8.,|ui|{numeric(ui,recipe_value(&entry.recipe,&self.valuation.prices).map(money).unwrap_or_else(||"Inconnu".into()),if entry.recipe.complete{GOLD}else{MUTED});});
-                            cell(ui,widths[4],row_height-8.,|ui|{atelier::status(ui,if !entry.details_loaded{"À lire"}else if !entry.recipe.complete{"Partiel"}else{"Connue"},if !entry.details_loaded{MUTED}else if !entry.recipe.complete{GOLD}else{MINT});});
+                            cell(ui,widths[4],row_height-8.,|ui|{atelier::status(ui,if !entry.details_loaded{"À lire"}else if entry.key.starts_with("group:"){"Chez un ami"}else if !entry.recipe.complete{"Partiel"}else{"Connue"},if !entry.details_loaded{MUTED}else if entry.key.starts_with("group:"){MINT}else if !entry.recipe.complete{GOLD}else{MINT});});
                         });
                     }
                 });

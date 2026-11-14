@@ -75,6 +75,12 @@ impl AddonPanel {
     pub fn configure_calendar(&mut self, api: &str, code: &str, player: &str) {
         self.view.planner.configure(api, code, player);
     }
+    pub fn set_identity(&mut self, token: String) {
+        self.view.planner.set_token(token);
+    }
+    pub fn calendar_tick(&mut self) -> Vec<crate::adventures::Reminder> {
+        self.view.planner.tick()
+    }
     pub fn show_legacy(&self) -> bool {
         self.view.page == 4
     }
@@ -279,6 +285,28 @@ impl AddonPanel {
         for warning in &s.warnings {
             ui.colored_label(GOLD, warning);
         }
+        if !s.sources.is_empty() {
+            let names = s
+                .sources
+                .values()
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join(", ");
+            ui.small(format!("Données lues dans vos addons installés : {names}."));
+        }
+        if let Some(diag) = &s.diag {
+            egui::CollapsingHeader::new("Diagnostic de l’addon")
+                .id_salt(("addon-diag", &source.path))
+                .show(ui, |ui| {
+                    let report = diag.report(&s.addon_version);
+                    if ui.button("Copier le diagnostic").clicked() {
+                        ui.ctx().copy_text(report.clone());
+                    }
+                    ui.label(report);
+                });
+        }
         ui.add_space(8.);
         let mut shared = self.saved.shared.contains(&source.path);
         let can_share = shared || self.saved.shared.len() < 8;
@@ -291,6 +319,30 @@ impl AddonPanel {
         if shared {
             ui.small("Identité, équipement et métiers partagés. Les sacs restent privés.");
             if ui.checkbox(&mut self.saved.share_quests, "Partager aussi la progression des quêtes de mes personnages partagés").changed() { self.save(); }
+        }
+        let mut published = self.saved.published.contains(&source.path);
+        let can_publish = published || self.saved.published.len() < crate::group::MAX_CHARACTERS;
+        if ui
+            .add_enabled(
+                can_publish,
+                egui::Checkbox::new(
+                    &mut published,
+                    "Publier ce personnage dans la mémoire du groupe (visible même hors ligne)",
+                ),
+            )
+            .changed()
+        {
+            self.saved.published.retain(|p| p != &source.path);
+            if published {
+                self.saved.published.push(source.path.clone());
+            }
+            self.save();
+        }
+        if published {
+            ui.small(format!(
+                "Identité, métiers et {} recette(s) relevée(s) sont conservés sur le serveur du groupe et lisibles par ceux qui ont le code. Jamais les sacs ni l’équipement. Pour retirer : décochez, ou « Tout retirer du serveur » dans Réglages.",
+                s.economy.recipes.len()
+            ));
         }
         ui.horizontal_wrapped(|ui| {
             for (i, title) in [

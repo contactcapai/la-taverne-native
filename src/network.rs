@@ -15,6 +15,8 @@ use std::{
 #[path = "../server/livekit_client.rs"]
 mod livekit_client;
 
+/// Longest wait for a clean goodbye when leaving; the window is blocked during it.
+const LEAVE_GRACE: Duration = Duration::from_millis(800);
 pub struct Network {
     tx: SyncSender<ClientMessage>,
     rx: Receiver<ServerMessage>,
@@ -47,7 +49,11 @@ impl Network {
                         let result=rt.block_on(async {
                             tokio::select! {
                                 result=livekit_client::run(&address,&code,profile,commands,&events,&stopping)=>result,
-                                _=async {while !stopping.load(Ordering::Relaxed){tokio::time::sleep(Duration::from_millis(25)).await;}tokio::time::sleep(Duration::from_millis(100)).await;}=>Ok(()),
+                                _=async {while !stopping.load(Ordering::Relaxed){tokio::time::sleep(Duration::from_millis(25)).await;}
+                                    // Once asked to stop, leave the session time to say goodbye to the
+                                    // media server (`room.close()`); cutting it short can leave a ghost
+                                    // participant in the room until the server times it out.
+                                    tokio::time::sleep(LEAVE_GRACE).await;}=>Ok(()),
                             }
                         });
                         rt.shutdown_timeout(Duration::from_secs(2));

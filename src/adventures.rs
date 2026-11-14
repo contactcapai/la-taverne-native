@@ -3,6 +3,16 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{io::Read, path::Path};
 pub const ROLES: [&str; 3] = ["Tank", "Soigneur", "DPS"];
+/// Reminder thresholds before an outing, in seconds: one hour, then a quarter of an hour.
+pub const REMINDERS: [i64; 2] = [3600, 900];
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reminder {
+    pub id: String,
+    pub dungeon: String,
+    pub starts: i64,
+    /// Whole minutes left when the reminder fires (at least one).
+    pub minutes: i64,
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Calendar {
     pub events: Vec<Outing>,
@@ -149,7 +159,10 @@ impl Calendar {
                     .iter_mut()
                     .find(|e| &e.id == id)
                     .ok_or("Sortie introuvable")?;
-                if e.revision != rev {
+                // Only a cancellation needs the caller to have seen the latest state. Sign-ups
+                // are checked against the current roles under the same lock, so two friends
+                // joining at once must not reject each other.
+                if matches!(other, Action::Cancel { .. }) && e.revision != rev {
                     return Err("La sortie a changé. Actualisez puis réessayez.".into());
                 }
                 if e.cancelled || e.starts <= now {
@@ -196,6 +209,41 @@ impl Calendar {
         next.validate()?;
         *self = next;
         Ok(())
+    }
+    /// Reminders now due for `actor` (organizer or signed up). Each threshold fires once per
+    /// outing; when several are already passed (application started late), one reminder is
+    /// returned and all of them are marked as fired.
+    pub fn due_reminders(
+        &self,
+        actor: &str,
+        now: i64,
+        fired: &mut std::collections::BTreeSet<(String, i64)>,
+    ) -> Vec<Reminder> {
+        let mut due = vec![];
+        for e in &self.events {
+            let left = e.starts - now;
+            if e.cancelled
+                || left <= 0
+                || !(e.owner == actor || e.signups.iter().any(|s| s.actor == actor))
+            {
+                continue;
+            }
+            let mut fresh = false;
+            for threshold in REMINDERS {
+                if left <= threshold && fired.insert((e.id.clone(), threshold)) {
+                    fresh = true;
+                }
+            }
+            if fresh {
+                due.push(Reminder {
+                    id: e.id.clone(),
+                    dungeon: e.dungeon.clone(),
+                    starts: e.starts,
+                    minutes: ((left + 59) / 60).max(1),
+                });
+            }
+        }
+        due
     }
     pub fn load(path: &Path) -> Result<Self, String> {
         match std::fs::File::open(path) {
@@ -253,32 +301,96 @@ mod tests {
             role: role.into(),
         };
         c.apply(&a, "Brice", join(1, "Tank"), now).unwrap();
-        assert!(c.apply(&b, "Ami", join(1, "DPS"), now).is_err());
-        assert!(c.apply(&b, "Ami", join(2, "Tank"), now).is_err());
-        c.apply(&a, "Brice", join(2, "Soigneur"), now).unwrap();
-        assert_eq!(c.events[0].signups.len(), 1);
-        assert_eq!(c.events[0].signups[0].role, "Soigneur");
-        assert!(c
-            .apply(
-                &b,
-                "Ami",
-                Action::Cancel {
-                    id: id.clone(),
-                    revision: 3
-                },
-                now
-            )
-            .is_err());
+        // A friend who still sees revision 1 joins another role: no false conflict.
+        c.apply(&b, "Ami", join(1, "DPS"), now).unwrap();
+        assert_eq!(c.events[0].signups.len(), 2);
+        // The role limit still holds, whatever revision is sent.
+        assert!(c.apply(&b, "Ami", join(3, "Tank"), now).is_err());
+        c.apply(&a, "Brice", join(1, "Soigneur"), now).unwrap();
+        assert_eq!(c.events[0].signups.len(), 2);
+        assert!(c.events[0]
+            .signups
+            .iter()
+            .any(|s| s.player == "Brice" && s.role == "Soigneur"));
+        // Leaving with a stale revision works too.
         c.apply(
-            &a,
-            "Brice",
-            Action::Cancel {
+            &b,
+            "Ami",
+            Action::Leave {
                 id: id.clone(),
-                revision: 3,
+                revision: 1,
             },
             now,
         )
         .unwrap();
-        assert!(c.apply(&b, "Ami", join(4, "DPS"), now).is_err());
+        assert_eq!(c.events[0].signups.len(), 1);
+        let revision = c.events[0].revision;
+        // Cancelling stays reserved to the organizer and to the latest revision.
+        let cancel = |revision| Action::Cancel {
+            id: id.clone(),
+            revision,
+        };
+        assert!(c.apply(&b, "Ami", cancel(revision), now).is_err());
+        assert!(c.apply(&a, "Brice", cancel(revision - 1), now).is_err());
+        assert!(!c.events[0].cancelled);
+        c.apply(&a, "Brice", cancel(revision), now).unwrap();
+        assert!(c.apply(&b, "Ami", join(revision + 1, "DPS"), now).is_err());
+    }
+    #[test]
+    fn reminders_fire_once_per_threshold_for_participants_only() {
+        let mut c = Calendar::default();
+        let a = uuid::Uuid::new_v4().to_string();
+        let b = uuid::Uuid::new_v4().to_string();
+        let stranger = actor(&uuid::Uuid::new_v4().to_string()).unwrap();
+        let now = 1_800_000_000;
+        let create = |starts| Action::Create {
+            dungeon: "Test".into(),
+            starts,
+            notes: String::new(),
+        };
+        c.apply(&a, "Brice", create(now + 2 * 3600), now).unwrap();
+        let id = c.events[0].id.clone();
+        c.apply(
+            &b,
+            "Ami",
+            Action::Join {
+                id: id.clone(),
+                revision: 1,
+                character: "Reroll".into(),
+                guid: "Player-1".into(),
+                level: 28,
+                role: "DPS".into(),
+            },
+            now,
+        )
+        .unwrap();
+        let (owner, friend) = (actor(&a).unwrap(), actor(&b).unwrap());
+        let mut fired = std::collections::BTreeSet::new();
+        let start = now + 2 * 3600;
+        // Too early, then exactly one hour before, then nothing until the quarter of an hour.
+        assert!(c.due_reminders(&owner, now, &mut fired).is_empty());
+        let due = c.due_reminders(&owner, start - 3600, &mut fired);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].minutes, 60);
+        assert!(c.due_reminders(&owner, start - 3000, &mut fired).is_empty());
+        let due = c.due_reminders(&owner, start - 899, &mut fired);
+        assert_eq!((due.len(), due[0].minutes), (1, 15));
+        assert!(c.due_reminders(&owner, start - 60, &mut fired).is_empty());
+        assert!(c.due_reminders(&owner, start, &mut fired).is_empty());
+        // A signed-up friend who starts the application ten minutes before gets one reminder.
+        let mut late = std::collections::BTreeSet::new();
+        let due = c.due_reminders(&friend, start - 600, &mut late);
+        assert_eq!((due.len(), due[0].minutes), (1, 10));
+        assert!(c.due_reminders(&friend, start - 590, &mut late).is_empty());
+        // Someone who is neither organizer nor signed up hears nothing; nor after a cancellation.
+        assert!(c
+            .due_reminders(&stranger, start - 600, &mut Default::default())
+            .is_empty());
+        let revision = c.events[0].revision;
+        c.apply(&a, "Brice", Action::Cancel { id, revision }, now)
+            .unwrap();
+        assert!(c
+            .due_reminders(&friend, start - 600, &mut Default::default())
+            .is_empty());
     }
 }

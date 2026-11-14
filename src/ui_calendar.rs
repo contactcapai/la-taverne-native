@@ -4,7 +4,14 @@ use crate::{
 };
 use chrono::{Datelike, TimeZone};
 use eframe::egui::{self, Color32, RichText};
-use std::{io::Read, sync::mpsc, time::Duration};
+use std::{
+    io::Read,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+/// Pause between two automatic refreshes of the group calendar, and after a failed one.
+const REFRESH: Duration = Duration::from_secs(60);
+const REFRESH_AFTER_FAILURE: Duration = Duration::from_secs(300);
 pub struct Planner {
     local: Calendar,
     shared: Calendar,
@@ -26,6 +33,10 @@ pub struct Planner {
     day: Option<chrono::NaiveDate>,
     confirm_cancel: Option<String>,
     load_failed: bool,
+    /// The running request: (plain listing, started without the player asking).
+    pending: (bool, bool),
+    next_refresh: Option<Instant>,
+    fired: std::collections::BTreeSet<(String, i64)>,
 }
 impl Default for Planner {
     fn default() -> Self {
@@ -39,21 +50,7 @@ impl Default for Planner {
                 true,
             ),
         };
-        let key = dir.join("calendar-identity.txt");
-        let token = std::fs::read_to_string(&key)
-            .ok()
-            .filter(|s| adventures::actor(s).is_ok())
-            .unwrap_or_default();
-        let token = if token.is_empty() {
-            let t = uuid::Uuid::new_v4().to_string();
-            if std::fs::write(key, &t).is_ok() {
-                t
-            } else {
-                String::new()
-            }
-        } else {
-            token
-        };
+        let token = identity_token();
         let today = chrono::Local::now().date_naive();
         Self {
             local,
@@ -76,15 +73,62 @@ impl Default for Planner {
             day: None,
             confirm_cancel: None,
             load_failed,
+            pending: (false, false),
+            next_refresh: None,
+            fired: Default::default(),
         }
     }
 }
+/// The player's group identity: a random key kept in a local file, created on first use.
+/// It signs calendar sign-ups and the entry published in the group memory.
+pub fn identity_token() -> String {
+    let dir = model::data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let key = dir.join("calendar-identity.txt");
+    let token = std::fs::read_to_string(&key)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| adventures::actor(s).is_ok())
+        .unwrap_or_default();
+    if !token.is_empty() {
+        return token;
+    }
+    let fresh = uuid::Uuid::new_v4().to_string();
+    if std::fs::write(key, &fresh).is_ok() {
+        fresh
+    } else {
+        String::new()
+    }
+}
+/// Adopts a key copied from another PC. The previous key is kept next to it, never erased.
+pub fn replace_identity(token: &str) -> Result<String, String> {
+    let token = token.trim().to_string();
+    adventures::actor(&token).map_err(|_| "Cette clé de groupe n’est pas valide.".to_string())?;
+    let dir = model::data_dir();
+    let key = dir.join("calendar-identity.txt");
+    if let Ok(previous) = std::fs::read_to_string(&key) {
+        if previous.trim() == token {
+            return Ok(token);
+        }
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        std::fs::write(dir.join(format!("calendar-identity.ancienne-{stamp}.txt")), previous)
+            .map_err(|e| format!("Ancienne clé impossible à conserver : {e}"))?;
+    }
+    std::fs::write(key, &token).map_err(|e| e.to_string())?;
+    Ok(token)
+}
 impl Planner {
+    pub fn set_token(&mut self, token: String) {
+        self.token = token;
+        self.fired.clear();
+        self.next_refresh = None;
+    }
     pub fn configure(&mut self, api: &str, code: &str, player: &str) {
         if self.api != api || self.code != code {
             self.worker = None;
             self.shared = Calendar::default();
             self.status.clear();
+            self.next_refresh = None;
         }
         self.api = api.into();
         self.code = code.into();
@@ -95,6 +139,71 @@ impl Planner {
         self.create = true;
     }
     fn request(&mut self, action: Action) {
+        self.send(action, false)
+    }
+    /// Collects a finished request. Returns true while one is still running.
+    fn poll_worker(&mut self) -> bool {
+        let Some(rx) = &self.worker else { return false };
+        let (listing, quiet) = self.pending;
+        match rx.try_recv() {
+            Ok(result) => {
+                self.worker = None;
+                self.next_refresh = Some(
+                    Instant::now()
+                        + if result.is_ok() {
+                            REFRESH
+                        } else {
+                            REFRESH_AFTER_FAILURE
+                        },
+                );
+                match result {
+                    Ok(calendar) => {
+                        self.shared = calendar;
+                        // A refresh must not close a form the player is filling in.
+                        if !listing {
+                            self.create = false;
+                        }
+                        if !quiet {
+                            self.status = "Calendrier du groupe actualisé.".into()
+                        }
+                    }
+                    Err(error) if !quiet => self.status = error,
+                    Err(_) => {}
+                }
+                false
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.worker = None;
+                self.next_refresh = Some(Instant::now() + REFRESH_AFTER_FAILURE);
+                if !quiet {
+                    self.status = "Connexion interrompue : actualisez avant de réessayer.".into()
+                }
+                false
+            }
+            Err(mpsc::TryRecvError::Empty) => true,
+        }
+    }
+    /// Called on every application tick, whether or not the calendar is on screen: keeps the
+    /// group calendar fresh and returns the reminders that are now due.
+    pub fn tick(&mut self) -> Vec<adventures::Reminder> {
+        self.poll_worker();
+        let group = self.api.starts_with("https://") && !self.code.trim().is_empty();
+        if group
+            && self.worker.is_none()
+            && !self.token.is_empty()
+            && self.next_refresh.is_none_or(|at| Instant::now() >= at)
+        {
+            self.send(Action::List, true);
+        }
+        let Ok(me) = adventures::actor(&self.token) else {
+            return vec![];
+        };
+        let now = chrono::Utc::now().timestamp();
+        let mut due = self.local.due_reminders(&me, now, &mut self.fired);
+        due.extend(self.shared.due_reminders(&me, now, &mut self.fired));
+        due
+    }
+    fn send(&mut self, action: Action, quiet: bool) {
         if self.worker.is_some() {
             return;
         }
@@ -102,7 +211,7 @@ impl Planner {
             self.status = "Impossible de mémoriser votre identité de calendrier.".into();
             return;
         }
-        if !self.remote {
+        if !self.remote && !quiet {
             if self.load_failed {
                 self.status = "Carnet local illisible : fichier conservé, écriture bloquée.".into();
                 return;
@@ -130,6 +239,7 @@ impl Planner {
         let code = self.code.clone();
         let token = self.token.clone();
         let player = self.player.clone();
+        self.pending = (matches!(action, Action::List), quiet);
         let (tx, rx) = mpsc::sync_channel(1);
         match std::thread::Builder::new().name("calendar".into()).spawn(move||{
             let result=(||->Result<Calendar,String>{
@@ -146,7 +256,7 @@ impl Planner {
                     serde_json::from_slice::<serde_json::Value>(&bytes).ok().and_then(|v|v["error"].as_str().map(|s|model::clean_text(s,240))).unwrap_or_else(||format!("Serveur : {status}"))})}
                 let c:Calendar=serde_json::from_slice(&bytes).map_err(|_|"Calendrier reçu invalide")?;c.validate()?;Ok(c)
             })();let _=tx.send(result);
-        }) {Ok(_)=>{self.worker=Some(rx);self.status="Connexion au calendrier…".into();},Err(e)=>self.status=e.to_string()}
+        }) {Ok(_)=>{self.worker=Some(rx);if !quiet{self.status="Connexion au calendrier…".into();}},Err(e)=>{self.next_refresh=Some(Instant::now()+REFRESH_AFTER_FAILURE);if !quiet{self.status=e.to_string()}}}
     }
     pub fn draw(
         &mut self,
@@ -154,27 +264,8 @@ impl Planner {
         characters: &[(String, String, u32)],
         dungeons: &[String],
     ) {
-        if let Some(rx) = &self.worker {
-            match rx.try_recv() {
-                Ok(r) => {
-                    self.worker = None;
-                    match r {
-                        Ok(c) => {
-                            self.shared = c;
-                            self.create = false;
-                            self.status = "Calendrier du groupe actualisé.".into()
-                        }
-                        Err(e) => self.status = e,
-                    }
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.worker = None;
-                    self.status = "Connexion interrompue : actualisez avant de réessayer.".into()
-                }
-                _ => {
-                    ui.ctx().request_repaint_after(Duration::from_millis(100));
-                }
-            }
+        if self.poll_worker() {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
         ui.heading("Calendrier des donjons");
         ui.label("Choisissez votre personnage, réservez votre rôle, retrouvez vos compagnons.");
@@ -202,11 +293,11 @@ impl Planner {
                 }
             });
         });
-        ui.small(if self.remote {"Partagé avec les membres ayant le code du groupe. Actualisez pour voir leurs inscriptions."} else {"Carnet privé sur ce PC. Les sorties et inscriptions ici ne sont pas transmises au groupe."});
+        ui.small(if self.remote {"Partagé avec les membres ayant le code du groupe. Actualisé seul chaque minute ; rappel une heure puis un quart d’heure avant vos sorties."} else {"Carnet privé sur ce PC. Les sorties et inscriptions ici ne sont pas transmises au groupe."});
         if !self.status.is_empty() {
             ui.colored_label(Color32::from_rgb(218, 178, 101), &self.status);
         }
-        if self.worker.is_some() {
+        if self.worker.is_some() && !self.pending.1 {
             ui.spinner();
         }
         if self.create {

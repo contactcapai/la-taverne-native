@@ -13,6 +13,9 @@ const MAX_BODY: u64 = 8 * 1024 * 1024;
 const MAX_ITEMS: usize = 50_000;
 /// The provider's tooltip endpoint answers for at most this many items per call.
 pub const MAX_NAMES_PER_CALL: usize = 100;
+/// Gap between two requests: 24 per minute at most, under the provider's limit of 30 per minute
+/// without a key (announced for 10 December 2026).
+const REQUEST_GAP: Duration = Duration::from_millis(2500);
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Market {
@@ -181,7 +184,7 @@ impl WebWorker {
                         Ok(client) => fetch(client, &request, &mut next_allowed, &mut etag),
                         Err(_) => Err("Impossible d’initialiser le client HTTPS.".into()),
                     };
-                    next_allowed = next_allowed.max(Instant::now() + Duration::from_secs(2));
+                    next_allowed = next_allowed.max(Instant::now() + REQUEST_GAP);
                     if output.send(Reply { request, result }).is_err() {
                         break;
                     }
@@ -739,7 +742,7 @@ mod tests {
         let mut etag = None;
         let market = "forever.normal.horde.eu".to_string();
         let mut get = |request: Request, etag: &mut Option<(String, String)>| {
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(REQUEST_GAP);
             let cached = fetch(&client, &request, &mut next, etag).expect("réponse AHledger");
             assert!(cached.seconds_left() >= 30, "durée de cache trop courte");
             cached.value

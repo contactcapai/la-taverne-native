@@ -26,6 +26,46 @@ Forever players, written in Rust: per-race voice effects, shared jukebox,
 character sheets, crafting and auction-house companion. Not affiliated with
 Blizzard Entertainment.
 
+## Version 0.6.0 — La mémoire du groupe
+
+- Publiez les personnages de votre choix (identité, métiers, recettes relevées) : vos amis
+  voient « qui peut fabriquer quoi » dans l’Atelier, même quand vous êtes hors ligne.
+- Rien n’est publié sans cocher la case du personnage ; jamais les sacs ni l’équipement.
+  « Tout retirer du serveur » efface votre fiche.
+- Clé de groupe copiable, pour garder votre identité en changeant de PC.
+- Serveur : route `/v1/group`, à redéployer pour activer la fonction.
+
+Voir [docs/NOUVEAUTES-0.6.0.md](docs/NOUVEAUTES-0.6.0.md).
+
+## Version 0.5.4 — Sorties et vocal
+
+*Non publiée séparément : contenue dans la 0.6.0.*
+
+- Calendrier du groupe actualisé seul chaque minute ; deux inscriptions simultanées ne se
+  rejettent plus ; rappels une heure et un quart d’heure avant vos sorties (annonce, son,
+  barre des tâches).
+- Raccourci du micro : mode « Laisser la touche au jeu », qui permet les boutons de souris
+  et une touche seule.
+- Retour automatique dans le salon après une coupure de connexion.
+- Serveur : annonces Discord facultatives du calendrier (`TAVERNE_DISCORD_WEBHOOK`).
+
+Voir [docs/NOUVEAUTES-0.5.4.md](docs/NOUVEAUTES-0.5.4.md).
+
+## Version 0.5.3 — Filet de sécurité et diagnostic de l’addon
+
+*Non publiée séparément : contenue dans la 0.5.4.*
+
+- Si le fichier de données est illisible au démarrage, il est mis de côté sous un nom
+  daté au lieu d’être écrasé, et l’application l’annonce.
+- L’enregistrement automatique n’écrit plus que lorsque quelque chose a changé, et hors
+  du fil d’affichage.
+- Addon 0.5.3 : commande `/taverne diag` (API présentes, addons actifs, essai d’un message
+  d’addon à soi-même) ; le résultat s’affiche dans la fiche du personnage.
+- Requêtes AHledger espacées de 2,5 s (24 par minute au plus).
+- Sources créditées dans l’application, l’addon et ce document.
+
+Voir [docs/NOUVEAUTES-0.5.3.md](docs/NOUVEAUTES-0.5.3.md).
+
 ## Version 0.5.2 — Noms des objets AHledger
 
 Dans « AHledger · web », les objets inconnus de votre addon reçoivent leur nom
@@ -92,6 +132,25 @@ La **0.2.9** ajoute un volume musique plus progressif, affiché en pourcentage, 
 
 Client Windows indépendant, écrit en Rust avec egui, CPAL et Rodio. Depuis la **0.2.8**, le Jukebox reprend la diffusion audio de l’ancien client : préparation YouTube sur le PC lecteur, puis piste musicale stéréo envoyée au salon. Aucune fenêtre YouTube n’est ouverte chez les participants. Les outils locaux sont inclus dans l’exécutable et préparés automatiquement à la première recherche ou lecture. Voir `docs/JUKEBOX-AUDIO-0.2.8.md`. Les descriptions ci-dessous du fournisseur PCM sur le VPS et le document `docs/YOUTUBE-0.2.6.md` sont historiques ; ils ne décrivent plus le chemin YouTube de la 0.2.8.
 
+## Sources et remerciements
+
+La Taverne lit d’abord ce que le jeu fournit lui-même, par son propre addon. Les addons
+tiers sont des sources facultatives : **lus s’ils sont installés chez le joueur, jamais
+recopiés** dans ce dépôt ni dans l’addon, et toujours nommés là où leur donnée apparaît.
+Sans eux, la fonction concernée s’efface.
+
+| Donnée | Source | Usage |
+|---|---|---|
+| Quêtes de donjon | Addon ForeverDungeonJournal | Lu en mémoire s’il est actif |
+| Prix relevés en jeu | Hôtel des ventes affiché, addon Auctionator | Lus s’ils sont disponibles |
+| Prix et historique en ligne | [AHledger](https://ahledger.com) — *Prices from AHledger* | Conservés le temps permis par le service, jamais archivés |
+| Fiches de personnages | API Blizzard Forever | Par le serveur du groupe |
+| Aperçus d’objets | Wowhead | JSON public, lien vers la page |
+
+La Taverne n’est pas affiliée à Blizzard Entertainment ni aux auteurs de ces addons et
+services. Les bibliothèques logicielles sont listées dans
+[docs/DEPENDENCIES.md](docs/DEPENDENCIES.md).
+
 ## Lancer
 
 Le dossier `dist/La-Taverne-Native` contient la distribution portable : ouvrir `Demarrer.cmd` ou `la-taverne-native.exe`. Les illustrations, miniatures prédéfinies et sons sont intégrés à l’exécutable : aucun dossier d’assets ni ancien client n’est nécessaire à leur lecture. Conserver `taverne-update-helper.exe` à côté du client pour les futures mises à jour. Le client requiert Windows x64, une sortie audio et un pilote graphique compatible OpenGL. Un casque est conseillé pour le retour de voix.
@@ -114,13 +173,13 @@ La voix est traitée sur le PC par RNNoise (port Rust nnnoiseless), détection d
 
 Le jukebox décode les fichiers WAV/MP3/OGG/FLAC, puis diffuse le son du PC lecteur. Les fichiers locaux et YouTube sont lus progressivement ; les titres longs restent proposés, y compris lorsque leurs métadonnées annoncent plusieurs heures. Le serveur limite chaque démarrage YouTube à une heure, comme l’ancien extracteur. Le plafond de 128 Mio ne concerne que l’option de fichier HTTPS direct chargée en mémoire ; il ne s’applique pas au flux YouTube ni au fichier local.
 
-La recherche et la résolution YouTube utilisent l’API Rust du serveur isolé ; le flux retourné est du PCM stéréo 48 kHz. Les outils tiers d’extraction et de conversion restent exclusivement sur le serveur. Aucun JavaScript ni exécutable d’extraction n’est livré avec le client. La disponibilité d’un titre dépend du fournisseur vidéo ; l’annulation et les erreurs interrompent le traitement et libèrent les processus.
+Depuis la 0.2.8, la résolution et le décodage YouTube se font sur le PC lecteur : le client embarque `yt-dlp`, `ffmpeg` et `node` (compressés dans l’exécutable), les extrait au premier usage dans `%LOCALAPPDATA%\LaTaverneNative\music-tools\` et vérifie leur taille et leur empreinte SHA-256 avant de les lancer. Ces trois outils tiers ne sont pas signés par La Taverne. La disponibilité d’un titre dépend du fournisseur vidéo ; l’annulation et les erreurs interrompent le traitement et libèrent les processus.
 
 Les données de personnages proviennent de l’API Blizzard Forever via le serveur Rust ; les identifiants Blizzard restent sur ce serveur. Sans configuration Blizzard, le vocal et les fonctions locales continuent à fonctionner. Les objets peuvent afficher un aperçu natif au survol ou au focus clavier : le client lit le JSON public Wowhead Forever en français et transforme son texte HTML en lignes natives, sans charger de script ni de fenêtre web. En cas d’indisponibilité, les informations déjà connues et le lien Wowhead restent utilisables. Le lien ouvre le navigateur habituel.
 
 Les mises à jour disposent d’un format de manifeste natif signé Ed25519 distinct de Tauri. Sans adresse de distribution et clé publique configurées, aucune mise à jour n’est téléchargée. Après vérification de la signature et de l’empreinte, **Installer et redémarrer** ferme le client pour libérer l’audio. L’assistant Rust adjacent attend sa fermeture, revérifie le fichier, conserve une copie `.previous`, remplace le client puis le relance ; un refus de lancement déclenche une restauration. Sans assistant, le fichier téléchargé reste utilisable pour un remplacement manuel après fermeture. La publication, le canal de distribution et la signature Windows du paquet restent à préparer séparément. Les tests de remplacement utilisent des fichiers synthétiques, sans installer cette refonte à la place du client actuel.
 
-Les routes du fournisseur musical, les variables privées du serveur personnages et le format exact de manifeste sont décrits dans `docs/PARITY.md`. YouTube peut nécessiter yt-dlp, FFmpeg et Node sur le **serveur uniquement** ; ces outils tiers ne sont pas livrés avec le client. Les dépendances `js-sys`/`web-sys` présentes dans le verrou Cargo concernent les cibles navigateur de bibliothèques multiplateformes ; elles ne constituent pas un moteur JavaScript Windows embarqué.
+Les routes du fournisseur musical, les variables privées du serveur personnages et le format exact de manifeste sont décrits dans `docs/PARITY.md`. Pour YouTube, yt-dlp, FFmpeg et Node sont livrés avec le client (voir ci-dessus) ; le chemin par le serveur existe encore dans le code mais n’est plus appelé. Les dépendances `js-sys`/`web-sys` présentes dans le verrou Cargo concernent les cibles navigateur de bibliothèques multiplateformes ; elles ne constituent pas un moteur JavaScript Windows embarqué.
 
 ## Validation
 

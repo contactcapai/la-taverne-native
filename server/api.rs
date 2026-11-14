@@ -33,6 +33,9 @@ struct Admission {
 struct App {
     calendar: Mutex<crate::adventures::Calendar>,
     calendar_file: PathBuf,
+    announcer: crate::announce::Announcer,
+    group: Mutex<crate::group::Group>,
+    group_file: PathBuf,
     rooms: RoomClient,
     admission: Mutex<Admission>,
     code: [u8; 32],
@@ -50,6 +53,11 @@ async fn calendar(State(app): State<Arc<App>>, Json(body): Json<Value>) -> ApiRe
         .map_err(|_| error(400, "INVALID_CALENDAR_ACTION"))?;
     let mut current = app.calendar.lock().await;
     if !matches!(action, crate::adventures::Action::List) {
+        let cancelling = match &action {
+            crate::adventures::Action::Cancel { id, .. } => Some(id.clone()),
+            _ => None,
+        };
+        let creating = matches!(action, crate::adventures::Action::Create { .. });
         let mut next = current.clone();
         next.apply(
             body["token"].as_str().unwrap_or(""),
@@ -60,11 +68,69 @@ async fn calendar(State(app): State<Arc<App>>, Json(body): Json<Value>) -> ApiRe
         .map_err(|message| (StatusCode::CONFLICT, Json(json!({"error":message}))))?;
         next.save(&app.calendar_file)
             .map_err(|_| error(503, "CALENDAR_SAVE_FAILED"))?;
+        // Announce only what is now saved; a failed announcement never undoes the change.
+        if creating {
+            if let Some(outing) = next
+                .events
+                .iter()
+                .find(|e| !current.events.iter().any(|old| old.id == e.id))
+            {
+                app.announcer.post(crate::announce::created(outing));
+            }
+        } else if let Some(outing) = cancelling
+            .and_then(|id| next.events.iter().find(|e| e.id == id && e.cancelled))
+        {
+            app.announcer.post(crate::announce::cancelled(outing));
+        }
         *current = next;
     }
     Ok(Json(
         serde_json::to_value(&*current).map_err(|_| error(500, "CALENDAR_ERROR"))?,
     ))
+}
+/// Largest accepted body for the group route; every other route keeps the 4 096-byte limit.
+const GROUP_BODY_LIMIT: usize = 512 * 1024;
+async fn group(State(app): State<Arc<App>>, Json(body): Json<Value>) -> ApiResult {
+    app.authenticate(&body).await?;
+    let action: crate::group::Action = serde_json::from_value(body["action"].clone())
+        .map_err(|_| error(400, "INVALID_GROUP_ACTION"))?;
+    let known = match &action {
+        crate::group::Action::List { known } => *known,
+        _ => 0,
+    };
+    let mut current = app.group.lock().await;
+    let mut next = current.clone();
+    let changed = next
+        .apply(
+            body["token"].as_str().unwrap_or(""),
+            body["player"].as_str().unwrap_or(""),
+            action,
+            (now_ms() / 1000) as i64,
+        )
+        .map_err(|message| (StatusCode::CONFLICT, Json(json!({"error":message}))))?;
+    if changed {
+        next.save(&app.group_file)
+            .map_err(|_| error(503, "GROUP_SAVE_FAILED"))?;
+        *current = next;
+    }
+    Ok(Json(current.view(known)))
+}
+fn routes(app: Arc<App>) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/ready", get(ready))
+        .route("/v1/join", post(join))
+        .route("/v1/character", post(character))
+        .route("/v1/calendar", post(calendar))
+        .route(
+            "/v1/group",
+            post(group).layer(DefaultBodyLimit::max(GROUP_BODY_LIMIT)),
+        )
+        .route("/v1/music/search", post(music_search))
+        .route("/v1/music/audio", post(music_audio))
+        .route("/v1/music/stream", post(music_stream))
+        .layer(DefaultBodyLimit::max(4096))
+        .with_state(app)
 }
 fn error(status: u16, code: &str) -> (StatusCode, Json<Value>) {
     (
@@ -365,9 +431,18 @@ pub async fn run() -> Result<(), String> {
     }
     let calendar_file = state_file.with_extension("calendar.json");
     let calendar_state = crate::adventures::Calendar::load(&calendar_file)?;
+    let group_file = state_file.with_extension("group.json");
+    let stamp = (now_ms() / 1000).to_string();
+    let (group_state, note) = crate::group::Group::load_or_set_aside(&group_file, &stamp)?;
+    if let Some(note) = note {
+        eprintln!("{note}");
+    }
     let app = Arc::new(App {
         calendar: Mutex::new(calendar_state),
         calendar_file,
+        announcer: crate::announce::Announcer::from_env()?,
+        group: Mutex::new(group_state),
+        group_file,
         rooms: RoomClient::with_api_key(&internal, &api_key, &secret)
             .with_request_timeout(Duration::from_secs(3)),
         admission: Mutex::new(Admission {
@@ -410,17 +485,27 @@ pub async fn run() -> Result<(), String> {
             }
         }
     });
-    let routes = Router::new()
-        .route("/health", get(health))
-        .route("/ready", get(ready))
-        .route("/v1/join", post(join))
-        .route("/v1/character", post(character))
-        .route("/v1/calendar", post(calendar))
-        .route("/v1/music/search", post(music_search))
-        .route("/v1/music/audio", post(music_audio))
-        .route("/v1/music/stream", post(music_stream))
-        .layer(DefaultBodyLimit::max(4096))
-        .with_state(app);
+    if app.announcer.enabled() {
+        let calendar = app.clone();
+        tokio::spawn(async move {
+            let mut fired = std::collections::BTreeSet::new();
+            let mut timer = tokio::time::interval(Duration::from_secs(60));
+            loop {
+                timer.tick().await;
+                let due = {
+                    let current = calendar.calendar.lock().await;
+                    crate::announce::due(&current, (now_ms() / 1000) as i64, &mut fired)
+                };
+                for outing in due {
+                    calendar
+                        .announcer
+                        .post(crate::announce::reminder(&outing));
+                }
+            }
+        });
+        println!("Annonces Discord du calendrier activées");
+    }
+    let routes = routes(app);
     println!("API Rust isolée sur {bind}; salons native-taverne / native-donjon");
     axum::serve(listener, routes)
         .await
@@ -429,14 +514,13 @@ pub async fn run() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn calendar_auth_persistence_and_concurrent_last_slot() {
-        let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("server/runtime/addon-check")
-            .join(format!("taverne-calendar-{}.json", uuid::Uuid::new_v4()));
-        let app = Arc::new(App {
+    fn test_app(file: &PathBuf) -> Arc<App> {
+        Arc::new(App {
             calendar: Mutex::new(crate::adventures::Calendar::default()),
             calendar_file: file.clone(),
+            announcer: crate::announce::Announcer::disabled(),
+            group: Mutex::new(crate::group::Group::default()),
+            group_file: file.with_extension("group.json"),
             rooms: RoomClient::with_api_key("http://127.0.0.1:1", "test", "test"),
             admission: Mutex::new(Admission {
                 rows: vec![],
@@ -451,7 +535,131 @@ mod tests {
             state_file: file.with_extension("unused"),
             characters: CharacterService::new(String::new(), String::new()),
             music: MusicService::from_env(),
+        })
+    }
+    fn test_file(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("taverne-api-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        folder.join(format!("{name}.json"))
+    }
+    /// Through a real listener, so that the body limits of the router are the ones exercised.
+    #[tokio::test]
+    async fn group_route_end_to_end_with_its_own_body_limit() {
+        let file = test_file("admission");
+        let app = test_app(&file);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, routes(app)).await.unwrap();
         });
+        let http = reqwest::Client::new();
+        let url = format!("http://{address}/v1/group");
+        let now = (now_ms() / 1000) as i64;
+        let character = |key: &str, recipes: u64| {
+            json!({"key":key,"name":"Groki","realm":"Forever","level":30,"race":"Orc",
+                "class_name":"Chaman","faction":"Horde","captured_at":now-60,"main":true,
+                "professions":[{"name":"Joaillerie","rank":120,"max_rank":150}],
+                "recipes":(1..=recipes).map(|id| json!({"id":id,"name":format!("Recette {id}"),
+                    "profession":"Joaillerie","item_id":1000+id,"captured_at":now-60})).collect::<Vec<_>>()})
+        };
+        let call = |token: &str, player: &str, action: Value| {
+            http.post(&url)
+                .json(&json!({"code":"test-group","token":token,"player":player,"action":action}))
+                .send()
+        };
+        let (a, b) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+        // Wrong code: refused before anything is read.
+        let refused = http
+            .post(&url)
+            .json(&json!({"code":"wrong","token":a,"player":"Brice","action":{"kind":"list"}}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), 401);
+        // A full-size entry (8 characters, 500 recipes each, far above 4 096 bytes) is accepted.
+        let big: Vec<Value> = (0..8).map(|i| character(&format!("c{i}"), 500)).collect();
+        let body = json!({"kind":"publish","characters":big});
+        assert!(serde_json::to_vec(&body).unwrap().len() > 100_000);
+        let published = call(&a, "Brice", body).await.unwrap();
+        assert_eq!(published.status(), 200);
+        let group: Value = published.json().await.unwrap();
+        assert_eq!(group["members"][0]["characters"].as_array().unwrap().len(), 8);
+        let revision = group["revision"].as_u64().unwrap();
+        // Two members publishing at the same time both land.
+        let c = uuid::Uuid::new_v4().to_string();
+        let (rb, rc) = tokio::join!(
+            call(&b, "Ami", json!({"kind":"publish","characters":[character("b1", 2)]})),
+            call(&c, "Autre", json!({"kind":"publish","characters":[character("c1", 2)]}))
+        );
+        assert!(rb.unwrap().status().is_success() && rc.unwrap().status().is_success());
+        // Listing: brief when nothing changed since the known revision, full otherwise.
+        let listed: Value = call(&b, "Ami", json!({"kind":"list","known":revision}))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(listed["members"].as_array().unwrap().len(), 3);
+        let latest = listed["revision"].as_u64().unwrap();
+        let brief: Value = call(&b, "Ami", json!({"kind":"list","known":latest}))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(brief["unchanged"], true);
+        // Too soon, invalid entry, oversized body: each is refused and nothing changes.
+        let soon = call(&b, "Ami", json!({"kind":"publish","characters":[character("b1", 3)]}))
+            .await
+            .unwrap();
+        assert_eq!(soon.status(), 409);
+        let mut invalid = character("x", 1);
+        invalid["level"] = json!(0);
+        let stranger = uuid::Uuid::new_v4().to_string();
+        let bad = call(&stranger, "Zed", json!({"kind":"publish","characters":[invalid]}))
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), 409);
+        let huge = "x".repeat(GROUP_BODY_LIMIT + 1000);
+        let too_big = call(&stranger, "Zed", json!({"kind":"list","padding":huge}))
+            .await
+            .unwrap();
+        assert_eq!(too_big.status(), 413);
+        // The other routes keep their small limit.
+        let calendar_url = format!("http://{address}/v1/calendar");
+        let padded = http
+            .post(&calendar_url)
+            .json(&json!({"code":"test-group","action":{"kind":"list"},"padding":"x".repeat(5000)}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(padded.status(), 413);
+        // Forgetting removes only the caller's entry, and the file on disk follows.
+        let after: Value = call(&b, "Ami", json!({"kind":"forget"}))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let players: Vec<&str> = after["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["player"].as_str().unwrap())
+            .collect();
+        assert_eq!(players.len(), 2);
+        assert!(!players.contains(&"Ami"));
+        let saved = crate::group::Group::load(&file.with_extension("group.json")).unwrap();
+        assert_eq!(saved.members.len(), 2);
+        server.abort();
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+    #[tokio::test]
+    async fn calendar_auth_persistence_and_concurrent_last_slot() {
+        let file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("server/runtime/addon-check")
+            .join(format!("taverne-calendar-{}.json", uuid::Uuid::new_v4()));
+        let app = test_app(&file);
         assert!(calendar(
             State(app.clone()),
             Json(json!({"code":"wrong","action":{"kind":"list"}}))
@@ -473,6 +681,12 @@ mod tests {
         assert_ne!(a.is_ok(), b.is_ok());
         let saved = crate::adventures::Calendar::load(&file).unwrap();
         assert_eq!(saved.events[0].signups.len(), 1);
+        // A friend who still sees revision 1 takes another role at the same time: accepted.
+        let other = Json(
+            json!({"code":"test-group","token":uuid::Uuid::new_v4().to_string(),"player":"Ami","action":{"kind":"join","id":id,"revision":1,"character":"Autre","guid":"Player-autre","level":30,"role":"DPS"}}),
+        );
+        calendar(State(app.clone()), other).await.unwrap();
+        assert_eq!(app.calendar.lock().await.events[0].signups.len(), 2);
         assert!(calendar(State(app.clone()),Json(json!({"code":"test-group","token":uuid::Uuid::new_v4().to_string(),"player":"Test","action":{"kind":"cancel","id":id,"revision":2}}))).await.is_err());
         assert!(!app.calendar.lock().await.events[0].cancelled);
         std::fs::remove_file(file).unwrap();

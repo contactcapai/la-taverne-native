@@ -1,0 +1,570 @@
+//! Client side of the group memory: publishes the characters the player chose, keeps a copy
+//! of what the group published, and turns it into rows for the workshop.
+use crate::{
+    addon,
+    group::{self, Action, Character, Group, Reply},
+    model,
+};
+use std::{
+    hash::{Hash, Hasher},
+    io::Read,
+    sync::{mpsc, Arc},
+    time::{Duration, Instant},
+};
+
+const LIST_EVERY: Duration = Duration::from_secs(300);
+const AFTER_FAILURE: Duration = Duration::from_secs(300);
+const AFTER_OLD_SERVER: Duration = Duration::from_secs(1800);
+/// A little more than the server's own gap between two publications.
+const PUBLISH_EVERY: Duration = Duration::from_secs(group::PUBLISH_GAP as u64 + 10);
+const CACHE_FILE: &str = "group-cache.json";
+
+/// One recipe known by a friend's published character.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupRow {
+    pub key: String,
+    pub owner: String,
+    pub recipe: addon::Recipe,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Pending {
+    List,
+    Publish(u64),
+    Forget,
+}
+
+pub struct GroupSync {
+    api: String,
+    code: String,
+    player: String,
+    token: String,
+    pub group: Group,
+    pub status: String,
+    worker: Option<mpsc::Receiver<Result<Reply, String>>>,
+    pending: Pending,
+    next_list: Instant,
+    next_publish: Instant,
+    /// Fingerprint of the last entry the server accepted during this session.
+    sent: Option<u64>,
+    /// Bumped whenever `rows` changes, so the workshop knows when to rebuild.
+    pub revision: u64,
+    rows: Arc<Vec<GroupRow>>,
+}
+
+fn fingerprint(characters: &[Character]) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_vec(characters)
+        .unwrap_or_default()
+        .hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Whether the entry on the server must be replaced by `desired`.
+fn must_publish(desired: &[Character], sent: Option<u64>, server_has_me: bool) -> bool {
+    if desired.is_empty() {
+        // Nothing to publish: only act if an entry is still on the server.
+        return server_has_me && sent != Some(fingerprint(desired));
+    }
+    sent != Some(fingerprint(desired))
+}
+
+/// Recipes published by everyone but `me`, one row per character and recipe.
+pub fn rows(group: &Group, me: &str) -> Vec<GroupRow> {
+    let mut rows = vec![];
+    for member in group.members.iter().filter(|m| m.actor != me) {
+        let short: String = member.actor.chars().take(12).collect();
+        for character in &member.characters {
+            for recipe in &character.recipes {
+                rows.push(GroupRow {
+                    key: format!("group:{short}:{}:{}", character.key, recipe.id),
+                    owner: format!("{} ({})", character.name, member.player),
+                    recipe: addon::Recipe {
+                        id: recipe.id,
+                        name: recipe.name.clone(),
+                        profession: recipe.profession.clone(),
+                        captured_at: recipe.captured_at,
+                        item_id: recipe.item_id,
+                        ..Default::default()
+                    },
+                });
+            }
+        }
+    }
+    rows
+}
+
+fn post(
+    api: &str,
+    code: &str,
+    token: &str,
+    player: &str,
+    action: &Action,
+) -> Result<Reply, String> {
+    let root = reqwest::Url::parse(api).map_err(|_| "Adresse du serveur invalide")?;
+    let local = matches!(root.host_str(), Some("localhost" | "127.0.0.1" | "::1"));
+    if !(root.scheme() == "https" || local && root.scheme() == "http")
+        || !root.username().is_empty()
+        || root.password().is_some()
+        || root.query().is_some()
+        || root.fragment().is_some()
+    {
+        return Err("Serveur HTTPS requis".into());
+    }
+    let body = serde_json::to_vec(
+        &serde_json::json!({"code": code, "token": token, "player": player, "action": action}),
+    )
+    .map_err(|e| e.to_string())?;
+    if body.len() > 500_000 {
+        return Err("Fiche trop volumineuse pour être publiée.".into());
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .connect_timeout(Duration::from_secs(8))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = client
+        .post(root.join("/v1/group").map_err(|e| e.to_string())?)
+        .header("Content-Type", "application/json")
+        .body(body)
+        .send()
+        .map_err(|_| "Serveur indisponible.".to_string())?;
+    let status = response.status();
+    let mut bytes = vec![];
+    response
+        .take(group::MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > group::MAX_BYTES {
+        return Err("Réponse trop volumineuse".into());
+    }
+    if !status.is_success() {
+        return Err(match status.as_u16() {
+            404 => OLD_SERVER.into(),
+            413 => "Fiche trop volumineuse pour le serveur.".into(),
+            _ => serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
+                .and_then(|v| v["error"].as_str().map(|s| model::clean_text(s, 240)))
+                .unwrap_or_else(|| format!("Serveur : {status}")),
+        });
+    }
+    group::parse_reply(&bytes, chrono::Utc::now().timestamp())
+}
+const OLD_SERVER: &str = "Le serveur doit être mis à jour pour activer la mémoire du groupe.";
+
+impl GroupSync {
+    pub fn new(token: String) -> Self {
+        let cached = std::fs::read(model::data_dir().join(CACHE_FILE))
+            .ok()
+            .and_then(|bytes| group::parse_reply(&bytes, chrono::Utc::now().timestamp()).ok());
+        let group = match cached {
+            Some(Reply::Full(group)) => group,
+            _ => Group::default(),
+        };
+        let mut this = Self {
+            api: String::new(),
+            code: String::new(),
+            player: String::new(),
+            token,
+            group,
+            status: String::new(),
+            worker: None,
+            pending: Pending::List,
+            next_list: Instant::now() + Duration::from_secs(4),
+            next_publish: Instant::now() + Duration::from_secs(8),
+            sent: None,
+            revision: 0,
+            rows: Arc::new(vec![]),
+        };
+        this.rebuild();
+        this
+    }
+    pub fn me(&self) -> String {
+        crate::adventures::actor(&self.token).unwrap_or_default()
+    }
+    pub fn rows(&self) -> Arc<Vec<GroupRow>> {
+        Arc::clone(&self.rows)
+    }
+    fn rebuild(&mut self) {
+        self.rows = Arc::new(rows(&self.group, &self.me()));
+        self.revision = self.revision.wrapping_add(1);
+    }
+    pub fn configure(&mut self, api: &str, code: &str, player: &str) {
+        if self.api != api || self.code != code {
+            // Another server or another group: what we hold belongs elsewhere.
+            if !self.api.is_empty() {
+                self.group = Group::default();
+                self.rebuild();
+            }
+            self.worker = None;
+            self.sent = None;
+            self.status.clear();
+            self.next_list = Instant::now() + Duration::from_secs(2);
+        }
+        self.api = api.into();
+        self.code = code.into();
+        self.player = player.into();
+    }
+    pub fn set_token(&mut self, token: String) {
+        self.token = token;
+        self.sent = None;
+        self.rebuild();
+    }
+    fn ready(&self) -> bool {
+        (self.api.starts_with("https://") || self.api.starts_with("http://127.0.0.1"))
+            && !self.code.trim().is_empty()
+            && !self.token.is_empty()
+    }
+    /// Members, published characters, and how many of those are the player's own.
+    pub fn summary(&self) -> (usize, usize, usize) {
+        let me = self.me();
+        (
+            self.group.members.len(),
+            self.group.members.iter().map(|m| m.characters.len()).sum(),
+            self.group
+                .members
+                .iter()
+                .filter(|m| m.actor == me)
+                .map(|m| m.characters.len())
+                .sum(),
+        )
+    }
+    fn send(&mut self, action: Action, pending: Pending) {
+        if self.worker.is_some() {
+            return;
+        }
+        let (api, code, token, player) = (
+            self.api.clone(),
+            self.code.clone(),
+            self.token.clone(),
+            self.player.clone(),
+        );
+        let (tx, rx) = mpsc::sync_channel(1);
+        match std::thread::Builder::new()
+            .name("group".into())
+            .spawn(move || {
+                let _ = tx.send(post(&api, &code, &token, &player, &action));
+            }) {
+            Ok(_) => {
+                self.worker = Some(rx);
+                self.pending = pending;
+            }
+            Err(error) => {
+                self.status = error.to_string();
+                self.next_list = Instant::now() + AFTER_FAILURE;
+                self.next_publish = Instant::now() + AFTER_FAILURE;
+            }
+        }
+    }
+    fn poll(&mut self) {
+        let Some(rx) = &self.worker else { return };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err("Connexion interrompue.".into()),
+        };
+        self.worker = None;
+        let now = Instant::now();
+        match result {
+            Ok(reply) => {
+                if let Reply::Full(group) = reply {
+                    if let Ok(bytes) = serde_json::to_vec(&group) {
+                        let _ = model::write_bytes(&model::data_dir().join(CACHE_FILE), &bytes);
+                    }
+                    self.group = group;
+                    self.rebuild();
+                }
+                self.next_list = now + LIST_EVERY;
+                self.status = match self.pending {
+                    Pending::Publish(print) => {
+                        self.sent = Some(print);
+                        self.next_publish = now + PUBLISH_EVERY;
+                        "Fiche publiée au groupe.".into()
+                    }
+                    Pending::Forget => {
+                        self.sent = None;
+                        "Votre fiche a été retirée du serveur.".into()
+                    }
+                    Pending::List => String::new(),
+                };
+            }
+            Err(error) => {
+                let wait = if error == OLD_SERVER {
+                    AFTER_OLD_SERVER
+                } else {
+                    AFTER_FAILURE
+                };
+                match self.pending {
+                    Pending::List => self.next_list = now + wait,
+                    // A refusal for publishing too soon clears itself after the server's gap.
+                    _ => self.next_publish = now + wait.min(PUBLISH_EVERY * 2),
+                }
+                if error == OLD_SERVER {
+                    self.next_list = now + wait;
+                    self.next_publish = now + wait;
+                }
+                self.status = error;
+            }
+        }
+    }
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+    /// Called on every application tick. `desired` gives the characters the player chose to
+    /// publish; it is only evaluated when a publication may be due, at most every few seconds.
+    pub fn tick(&mut self, desired: impl FnOnce() -> Vec<Character>) {
+        self.poll();
+        if !self.ready() || self.worker.is_some() {
+            return;
+        }
+        let now = Instant::now();
+        if now >= self.next_publish {
+            // Look again in a few seconds at the earliest: building the entry is not free.
+            self.next_publish = now + Duration::from_secs(5);
+            let desired = desired();
+            let me = self.me();
+            let server_has_me = self.group.members.iter().any(|m| m.actor == me);
+            if must_publish(&desired, self.sent, server_has_me) {
+                let print = fingerprint(&desired);
+                self.send(
+                    Action::Publish {
+                        characters: desired,
+                    },
+                    Pending::Publish(print),
+                );
+                return;
+            }
+        }
+        if now >= self.next_list {
+            self.send(
+                Action::List {
+                    known: self.group.revision,
+                },
+                Pending::List,
+            );
+        }
+    }
+    /// Explicit request: remove everything this player published.
+    pub fn forget(&mut self) {
+        if !self.ready() {
+            self.status = "Renseignez le serveur et le code du groupe.".into();
+            return;
+        }
+        if self.worker.is_some() {
+            self.status = "Une synchronisation est en cours : réessayez dans un instant.".into();
+            return;
+        }
+        self.send(Action::Forget, Pending::Forget);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn character(key: &str, recipes: u64) -> Character {
+        Character {
+            key: key.into(),
+            name: format!("Perso {key}"),
+            realm: "Forever".into(),
+            level: 20,
+            captured_at: 1_800_000_000,
+            recipes: (1..=recipes)
+                .map(|id| group::Recipe {
+                    id,
+                    name: format!("Recette {id}"),
+                    profession: "Couture".into(),
+                    item_id: 100 + id,
+                    captured_at: 1_800_000_000,
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn publication_happens_only_when_the_entry_differs() {
+        let mine = vec![character("a", 2)];
+        // Never sent in this session: publish.
+        assert!(must_publish(&mine, None, false));
+        assert!(must_publish(&mine, None, true));
+        // Already accepted as is: nothing to do.
+        assert!(!must_publish(&mine, Some(fingerprint(&mine)), true));
+        // A new recipe changes the entry.
+        let more = vec![character("a", 3)];
+        assert!(must_publish(&more, Some(fingerprint(&mine)), true));
+        // Nothing chosen and nothing on the server: stay silent.
+        assert!(!must_publish(&[], None, false));
+        // Nothing chosen any more but an entry remains: withdraw it once.
+        assert!(must_publish(&[], Some(fingerprint(&mine)), true));
+        assert!(!must_publish(&[], Some(fingerprint(&[])), true));
+    }
+
+    #[test]
+    fn rows_list_friends_recipes_and_never_the_players_own() {
+        let me = "moi".to_string();
+        let group = Group {
+            revision: 5,
+            members: vec![
+                group::Member {
+                    actor: me.clone(),
+                    player: "Brice".into(),
+                    updated: 1_800_000_000,
+                    characters: vec![character("a", 3)],
+                },
+                group::Member {
+                    actor: "abcdefghijklmnopqrstuvwxyz".into(),
+                    player: "Lunéa".into(),
+                    updated: 1_800_000_000,
+                    characters: vec![character("b", 2), character("c", 1)],
+                },
+            ],
+        };
+        let rows = rows(&group, &me);
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|r| r.owner.ends_with("(Lunéa)")));
+        assert_eq!(rows[0].key, "group:abcdefghijkl:b:1");
+        assert_eq!(rows[0].recipe.item_id, 101);
+        assert_eq!(rows[0].recipe.profession, "Couture");
+        // Keys are unique, so the workshop can index them.
+        let keys: std::collections::BTreeSet<_> = rows.iter().map(|r| &r.key).collect();
+        assert_eq!(keys.len(), rows.len());
+    }
+
+    /// Real contract check against a locally started `taverne-api`:
+    /// `TAVERNE_GROUP_TEST_API=http://127.0.0.1:PORT TAVERNE_GROUP_TEST_CODE=… cargo test
+    /// --bin la-taverne-native group_live_local -- --ignored`
+    #[test]
+    #[ignore = "requires a locally started taverne-api"]
+    fn group_live_local() {
+        let api = std::env::var("TAVERNE_GROUP_TEST_API").expect("TAVERNE_GROUP_TEST_API");
+        let code = std::env::var("TAVERNE_GROUP_TEST_CODE").expect("TAVERNE_GROUP_TEST_CODE");
+        assert!(api.starts_with("http://127.0.0.1:"), "loopback only");
+        let now = chrono::Utc::now().timestamp();
+        let mut mine = character("live-a", 40);
+        mine.captured_at = now - 60;
+        for recipe in &mut mine.recipes {
+            recipe.captured_at = now - 60;
+        }
+        let (me, friend) = (
+            uuid::Uuid::new_v4().to_string(),
+            uuid::Uuid::new_v4().to_string(),
+        );
+        let publish = Action::Publish {
+            characters: vec![mine.clone()],
+        };
+        let Reply::Full(group) = post(&api, &code, &me, "Brice", &publish).unwrap() else {
+            panic!("full group expected after a publication")
+        };
+        let my_actor = crate::adventures::actor(&me).unwrap();
+        assert!(group.members.iter().any(|m| m.actor == my_actor));
+        // A friend sees the entry, as rows the workshop can show.
+        let Reply::Full(seen) =
+            post(&api, &code, &friend, "Ami", &Action::List { known: 0 }).unwrap()
+        else {
+            panic!("full group expected")
+        };
+        let friend_actor = crate::adventures::actor(&friend).unwrap();
+        let listed = rows(&seen, &friend_actor);
+        assert_eq!(listed.iter().filter(|r| r.owner.ends_with("(Brice)")).count(), 40);
+        assert_eq!(
+            post(&api, &code, &friend, "Ami", &Action::List { known: seen.revision }),
+            Ok(Reply::Unchanged)
+        );
+        // Publishing again at once is refused with the server's own words.
+        let error = post(&api, &code, &me, "Brice", &publish).unwrap_err();
+        assert!(error.contains("trop rapprochée"), "{error}");
+        // A wrong code is refused.
+        assert!(post(&api, "mauvais-code", &me, "Brice", &Action::Forget).is_err());
+        // Forgetting removes the entry for everyone.
+        post(&api, &code, &me, "Brice", &Action::Forget).unwrap();
+        let Reply::Full(after) =
+            post(&api, &code, &friend, "Ami", &Action::List { known: 0 }).unwrap()
+        else {
+            panic!("full group expected")
+        };
+        assert!(!after.members.iter().any(|m| m.actor == my_actor));
+        println!("mémoire du groupe : publication, lecture, inchangé, refus, oubli — conformes");
+    }
+
+    /// One canned HTTP answer on a local port, to exercise the real request path.
+    fn serve(status: &str, body: &str) -> (String, std::thread::JoinHandle<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let answer = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 8192];
+            // Read headers, then the announced body.
+            loop {
+                let n = stream.read(&mut buffer).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..n]);
+                let text = String::from_utf8_lossy(&request).to_string();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let length = text[..end]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if request.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            stream.write_all(answer.as_bytes()).unwrap();
+            String::from_utf8_lossy(&request).to_string()
+        });
+        (address, handle)
+    }
+
+    #[test]
+    fn requests_reach_the_group_route_and_answers_are_understood() {
+        let token = uuid::Uuid::new_v4().to_string();
+        let list = Action::List { known: 7 };
+        let (address, server) = serve("200 OK", r#"{"unchanged":true,"revision":7}"#);
+        assert_eq!(
+            post(&address, "code-du-groupe", &token, "Brice", &list),
+            Ok(Reply::Unchanged)
+        );
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /v1/group "));
+        assert!(request.contains(r#""kind":"list""#) && request.contains(r#""known":7"#));
+        // An older server does not know the route.
+        let (address, server) = serve("404 Not Found", "{}");
+        assert_eq!(
+            post(&address, "code", &token, "Brice", &list),
+            Err(OLD_SERVER.into())
+        );
+        server.join().unwrap();
+        // A refusal carries the server's own explanation.
+        let (address, server) = serve(
+            "409 Conflict",
+            r#"{"error":"Publication trop rapprochée. Réessayez dans une minute."}"#,
+        );
+        assert_eq!(
+            post(&address, "code", &token, "Brice", &list),
+            Err("Publication trop rapprochée. Réessayez dans une minute.".into())
+        );
+        server.join().unwrap();
+        // Plain HTTP is refused anywhere but on this PC, before any request is sent.
+        assert_eq!(
+            post("http://exemple.test", "code", &token, "Brice", &list),
+            Err("Serveur HTTPS requis".into())
+        );
+    }
+}

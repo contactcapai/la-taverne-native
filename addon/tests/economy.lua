@@ -29,6 +29,17 @@ assert(#result.prices==1 and result.prices[1].copper==1250 and result.prices[1].
 Auctionator={API={v1={GetAuctionPriceByItemID=function()return 2000 end,GetAuctionAgeByItemID=function()return 2 end}}}
 result=LaTaverneAPI.Economy(function()return{}end,{{id=456},{id=457}})
 for _,p in ipairs(result.prices)do if p.id==456 then assert(p.copper==1250,'old provider quote must not replace fresh AH')end end
+-- WoW Forever only exposes the namespaced item getter; the old global may be absent.
+local oldGetItemInfo=GetItemInfo
+GetItemInfo=nil;C_Item={GetItemInfo=function(id)return 'Nom moderne '..id end}
+result=LaTaverneAPI.Economy(function()return{}end,{{id=777}})
+for _,p in ipairs(result.prices)do if p.id==777 then assert(p.name=='Nom moderne 777')end end
+C_Item=nil
+result=LaTaverneAPI.Economy(function()return{}end,{{id=778}})
+local seen=false
+for _,p in ipairs(result.prices)do if p.id==778 then seen=true;assert(p.name=='Objet 778','no getter at all must not fail')end end
+assert(seen)
+GetItemInfo=oldGetItemInfo
 Auctionator.API.v1.GetAuctionAgeByItemID=nil
 result=LaTaverneAPI.Economy(function()return{}end,{{id=999}})
 for _,p in ipairs(result.prices)do assert(p.id~=999,'unknown price age is not a fresh quote')end

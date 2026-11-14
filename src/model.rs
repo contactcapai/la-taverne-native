@@ -70,6 +70,9 @@ pub struct MicShortcut {
     pub ctrl: bool,
     pub alt: bool,
     pub shift: bool,
+    /// The key is only observed, never reserved: the game still receives it. Required for
+    /// mouse buttons, and what allows a single key without Ctrl or Alt.
+    pub passthrough: bool,
 }
 impl Default for MicShortcut {
     fn default() -> Self {
@@ -80,6 +83,7 @@ impl Default for MicShortcut {
             ctrl: true,
             alt: false,
             shift: true,
+            passthrough: false,
         }
     }
 }
@@ -90,6 +94,20 @@ impl MicShortcut {
             .chain(0x70..=0x7a) // F1–F11; Windows reserves F12 for debuggers.
             .chain(0x7c..=0x87) // F13–F24
             .chain([0x13, 0x91, 0x2d, 0x2e])
+            .chain(Self::MOUSE)
+    }
+    /// Middle button and the two side buttons. Left and right clicks are never offered.
+    pub const MOUSE: [u16; 3] = [0x04, 0x05, 0x06];
+    pub fn is_mouse(&self) -> bool {
+        Self::MOUSE.contains(&self.key)
+    }
+    /// True when the combination is held, given a "is this virtual key down" probe. Modifiers
+    /// must match exactly, so that Ctrl+V never counts as V alone.
+    pub fn held(&self, down: impl Fn(u16) -> bool) -> bool {
+        down(self.key)
+            && down(0x11) == self.ctrl
+            && down(0x12) == self.alt
+            && down(0x10) == self.shift
     }
     pub fn key_label(&self) -> String {
         match self.key {
@@ -99,6 +117,9 @@ impl MicShortcut {
             0x91 => "Arrêt défil.".into(),
             0x2d => "Inser".into(),
             0x2e => "Suppr".into(),
+            0x04 => "Souris : bouton du milieu".into(),
+            0x05 => "Souris : bouton latéral 1".into(),
+            0x06 => "Souris : bouton latéral 2".into(),
             _ => "Choisir une touche".into(),
         }
     }
@@ -123,9 +144,16 @@ impl MicShortcut {
         if !Self::keys().any(|key| key == self.key) {
             return Err("Choisissez une touche dans la liste.".into());
         }
-        if self.enabled && matches!(self.key, 0x30..=0x39 | 0x41..=0x5a) && !self.ctrl && !self.alt
+        if self.enabled && self.is_mouse() && !self.passthrough {
+            return Err("Un bouton de souris demande l’option « Laisser la touche au jeu ».".into());
+        }
+        if self.enabled
+            && !self.passthrough
+            && matches!(self.key, 0x30..=0x39 | 0x41..=0x5a)
+            && !self.ctrl
+            && !self.alt
         {
-            return Err("Ajoutez Ctrl ou Alt pour une lettre ou un chiffre, ou choisissez une touche F1 à F11.".into());
+            return Err("Ajoutez Ctrl ou Alt pour une lettre ou un chiffre, choisissez une touche F1 à F11, ou cochez « Laisser la touche au jeu ».".into());
         }
         Ok(())
     }
@@ -931,9 +959,18 @@ pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Str
         }
     }
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    write_bytes(path, &bytes)
+}
+/// Atomic write: a complete neighbour file first, then a rename over the target.
+pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?
+        }
+    }
     let temporary = path.with_extension("json.pending");
     let mut file = fs::File::create(&temporary).map_err(|e| e.to_string())?;
-    file.write_all(&bytes)
+    file.write_all(bytes)
         .and_then(|_| file.sync_all())
         .map_err(|e| e.to_string())?;
     drop(file);

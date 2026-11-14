@@ -1,0 +1,111 @@
+# La Taverne 0.6.0 — la mémoire du groupe
+
+Date : 14 novembre 2026. État : **code modifié dans l'arbre de travail, version passée à 0.6.0. Rien n'est
+publié ni commité ; le serveur du groupe n'est pas redéployé.** Les 0.5.3 et 0.5.4, jamais publiées, sont
+contenues dans cette version ([NOUVEAUTES-0.5.3.md](NOUVEAUTES-0.5.3.md),
+[NOUVEAUTES-0.5.4.md](NOUVEAUTES-0.5.4.md)). Cadrage : [CADRAGE-0.6.md](CADRAGE-0.6.md).
+
+Palier de risque : 🔴 Structurant (donnée durable sur le serveur, nouveau contrat client-serveur).
+
+## Ce qui change
+
+1. **Publier un personnage au groupe.** Dans la fiche d'un personnage relevé par l'addon, une case « Publier
+   ce personnage dans la mémoire du groupe ». Décochée par défaut, distincte du partage en direct dans le
+   salon. Huit personnages au plus.
+2. **Ce qui est publié** : identité (nom, royaume, niveau, race, classe, faction), métiers et rangs, recettes
+   relevées (identifiant, nom, métier, objet produit, date). **Jamais** les sacs, l'équipement, la guilde, les
+   prix ni les chemins de fichiers. Un test le vérifie sur la donnée réellement envoyée.
+3. **Atelier : les recettes des amis.** Les recettes publiées par les autres membres apparaissent dans le
+   catalogue avec leur propriétaire, sous la forme « Personnage (Joueur) · groupe », y compris quand l'ami est
+   hors ligne. Elles sont filtrables par artisan et par métier. La liste des composants n'est pas publiée :
+   ces entrées disent qui peut fabriquer, pas combien cela coûte.
+4. **Réglages → Mémoire du groupe** : nombre de membres et de personnages publiés, état de la
+   synchronisation, bouton « Tout retirer du serveur » (avec confirmation ; il décoche aussi tous les
+   personnages).
+5. **Clé de groupe.** « Copier ma clé de groupe » et un champ pour coller une clé venant d'un autre PC. C'est
+   elle qui prouve que les inscriptions au calendrier et la fiche publiée sont les vôtres. L'ancienne clé est
+   conservée dans le dossier de données sous un nom daté.
+6. **Synchronisation discrète.** La fiche est publiée quand elle change, au plus une fois toutes les 70 s ;
+   le groupe est relu toutes les cinq minutes et le serveur répond « inchangé » quand rien n'a bougé. Une
+   copie locale (`group-cache.json`) permet d'afficher les recettes des amis dès le démarrage.
+
+### Serveur
+
+7. Nouvelle route `POST /v1/group` (actions `publish`, `list`, `forget`), authentifiée comme le calendrier.
+   Fichier `…​.group.json` à côté de celui du calendrier, écrit de façon atomique sous verrou.
+8. Bornes : 30 membres, 8 personnages par membre, 500 recettes par personnage, 480 Ko par membre, 16 Mo en
+   tout, une publication par minute et par membre, retrait après 90 jours sans mise à jour.
+9. La route du groupe accepte des requêtes jusqu'à 512 Ko ; toutes les autres restent à 4 096 octets.
+10. Un fichier de groupe illisible au démarrage est mis de côté sous un nom daté et le serveur démarre avec
+    un groupe vide : le vocal ne dépend pas de ce fichier.
+
+## Écarts par rapport au cadrage
+
+- **Tailles.** Les tests ont montré qu'une fiche complète (8 personnages, 500 recettes chacun) pèse environ
+  380 Ko, et non moins de 200 Ko : limites relevées à 480 Ko par membre, 512 Ko par requête, 16 Mo en tout.
+  En usage réaliste (dix amis, trois personnages, 150 recettes), le fichier pèse autour de 450 Ko.
+- **L'or** n'est pas publié du tout : l'addon ne le relève pas encore. La case dédiée viendra avec la 0.6.1.
+- **Équipement et quêtes de donjon** ne sont pas dans la fiche publiée de cette tranche ; ils restent
+  partagés en direct dans le salon comme avant.
+
+## Ordre de mise en service
+
+1. Publier le client 0.6.0 : face à un serveur ancien, il affiche « Le serveur doit être mis à jour pour
+   activer la mémoire du groupe » et réessaie toutes les trente minutes. Rien d'autre n'est affecté.
+2. Redéployer le serveur (copie datée avant). Les clients plus anciens ignorent la nouvelle route.
+
+## Fichiers modifiés (en plus de ceux des 0.5.3 et 0.5.4)
+
+- `src/group.rs` (nouveau, partagé par le client et le serveur), `src/group_sync.rs` (nouveau).
+- `server/api.rs`, `src/bin/taverne-api.rs`.
+- `src/ui_addon.rs`, `src/addon_view.rs`, `src/ui_calendar.rs`, `src/workshop.rs`, `src/workshop_cache.rs`,
+  `src/main.rs`.
+
+## Vérifications faites
+
+- Client : `cargo test --bin la-taverne-native` — 198 réussis, 0 échec, 6 ignorés.
+- Serveur : `cargo test --bin taverne-api` — 27 réussis, 0 échec, 3 ignorés.
+- **Essai de bout en bout sur le serveur** (test `group_route_end_to_end_with_its_own_body_limit`, vrai port
+  local) : mauvais code refusé ; fiche de plus de 100 Ko acceptée ; deux publications simultanées de deux
+  membres ; réponse « inchangé » ; publication trop rapprochée, fiche invalide et requête trop grosse
+  refusées ; les autres routes toujours limitées à 4 096 octets ; oubli ; fichier sur disque conforme.
+- **Essai réel client contre binaire serveur** (`group_live_local`, serveur lancé en local sur le port
+  18791) : publication, lecture par un ami, « inchangé », refus de republication, mauvais code, oubli.
+- Règles : un membre ne modifie ni n'efface la fiche d'un autre ; bornes ; plafond de 30 membres ; expiration
+  à 90 jours ; un refus ne change rien ; fichier illisible mis de côté.
+- Client : projection sans donnée privée ; personnage importé deux fois compté une fois et resté principal
+  (défaut trouvé par le test, corrigé) ; recettes du groupe dans le catalogue de l'Atelier.
+
+## Construction du 14 novembre 2026
+
+- `dist/La-Taverne-Native-0.6.0/la-taverne-native.exe`, 224 164 864 octets, SHA-256 `0b7190d3…d0f868`,
+  construit par `Construire.ps1 -Offline` avec le serveur et le canal du groupe. Non signé, non publié.
+- Mode de capture (35 vues, dossier de données vide) sur la construction précédant la dernière retouche
+  d'étiquette : aucune régression visible, l'Atelier s'affiche normalement. Les recettes d'amis n'y figurent
+  pas, le mode de capture restant hors ligne.
+
+## Limites connues
+
+- **Un test ancien est instable** : `ui_craft::tests::loopback_batch_skips_missing_character_and_keeps_next_profile`
+  échoue de temps en temps quand toute la suite tourne en parallèle (délai de lecture d'une seconde sur un
+  faux serveur local). Il passe seul et sans mes changements ; il est à durcir, à part.
+- **Lecture** : toute personne ayant le code du groupe lit les fiches publiées.
+- **Recette à l'écran** : la case de publication et la section « Mémoire du groupe » n'ont pas été vues en
+  usage réel, seulement par le mode de capture.
+
+## À essayer
+
+1. Cocher « Publier » sur un personnage dont une fenêtre de métier a été ouverte en jeu, puis vérifier dans
+   Réglages → Mémoire du groupe (après redéploiement du serveur).
+2. Depuis un second PC ou avec un ami : voir les recettes dans l'Atelier, l'autre étant hors ligne.
+3. « Tout retirer du serveur », puis vérifier que l'ami ne voit plus rien au bout de cinq minutes.
+4. Copier la clé de groupe, la coller sur un autre PC, vérifier que la fiche reste modifiable.
+
+## Pièges consultés (référence maison)
+
+Ceux du cadrage, avec ce qu'ils ont donné : `plafond-plateforme-silencieux.md` (la limite de taille est
+éprouvée sur un vrai port, et le test a corrigé mes bornes) ; `concurrence-lock.md` (deux publications
+concurrentes) ; `filet-non-eprouve.md` (fichier illisible mis de côté, testé) ; `integration-tierce.md`
+(essai réel client-serveur avant tout déploiement) ; `arret-processus-global.md` — **manqué une fois** : j'ai
+arrêté le serveur d'essai par son nom de processus au lieu de son identifiant. Un seul processus portait ce
+nom, sans conséquence, mais c'est exactement le geste à ne pas refaire.

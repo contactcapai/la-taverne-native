@@ -86,7 +86,7 @@ local function initialize()
     local help = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     help:SetPoint("BOTTOM", 0, 18)
     help:SetWidth(386)
-    help:SetText("Actualiser recharge l’interface et enregistre les données.\nL’addon ne peut pas confirmer leur lecture par l’application.\n\nAucun envoi sur Internet. /taverne reset replace ce panneau.")
+    help:SetText("Actualiser recharge l’interface et enregistre les données.\nL’addon ne peut pas confirmer leur lecture par l’application.\n\nAucun envoi sur Internet. /taverne reset replace ce panneau.\nSources lues si installées : ForeverDungeonJournal, Auctionator.")
     panel:Hide()
 
     launcher = CreateFrame("Button", "LaTaverneMinimapButton", Minimap)

@@ -111,6 +111,7 @@ impl CatalogCache {
         data: &AppData,
         snapshots: &[Snapshot],
         manual: &[Price],
+        group: &[GroupRow],
     ) {
         let stamp = (signature, selected.to_string());
         if self.signature.as_ref() == Some(&stamp) {
@@ -155,6 +156,21 @@ impl CatalogCache {
                 search: String::new(),
                 api_id: Some(row.id),
                 details_loaded: details.is_some(),
+            });
+        }
+        // Friends' recipes from the group memory: known even when they are offline. The list
+        // of components is not published, so these entries only say who can craft what.
+        for row in group {
+            entries.push(Entry {
+                key: row.key.clone(),
+                recipe: row.recipe.clone(),
+                owners: vec![row.owner.clone()],
+                professions: vec![row.recipe.profession.clone()],
+                owner_label: format!("{} · groupe", row.owner),
+                profession_label: row.recipe.profession.clone(),
+                search: String::new(),
+                api_id: None,
+                details_loaded: true,
             });
         }
         for entry in &mut entries {

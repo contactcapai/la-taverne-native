@@ -109,6 +109,19 @@ impl MicHotkey {
         ui.add_enabled_ui(!self.pending, |ui| {
             ui.checkbox(&mut self.draft.enabled, "Activer le raccourci global");
             ui.checkbox(&mut self.draft.hold, "Maintenir pour parler (relâcher pour couper)");
+            if self.draft.is_mouse() {
+                self.draft.passthrough = true;
+            }
+            ui.add_enabled(
+                !self.draft.is_mouse(),
+                egui::Checkbox::new(
+                    &mut self.draft.passthrough,
+                    "Laisser la touche au jeu (WoW la reçoit aussi)",
+                ),
+            );
+            if self.draft.passthrough {
+                ui.small("La touche n’est plus réservée : elle agit à la fois dans le jeu et sur le micro. Permet les boutons de souris et une touche seule ; une lettre seule réagira aussi quand vous écrivez.");
+            }
             if self.draft.hold { ui.small("La coupure manuelle du micro reste prioritaire. Appliquez le raccourci pour activer ce mode."); }
             ui.add_enabled_ui(self.draft.enabled, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -181,8 +194,11 @@ fn run(
         },
         WindowsAndMessaging::{PeekMessageW, MSG, PM_REMOVE, WM_HOTKEY},
     };
+    // An id of 0 marks an observed (pass-through) binding: nothing is registered with Windows.
     let mut active: Option<(i32, MicShortcut)> = None;
     let mut next_id = 1i32;
+    let mut was_held = false;
+    let down = |key: u16| unsafe { GetAsyncKeyState(key as i32) < 0 };
     loop {
         match input.recv_timeout(Duration::from_millis(15)) {
             Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -190,11 +206,22 @@ fn run(
                 let result = binding.validate().and_then(|()| {
                     if active.as_ref().is_some_and(|(_, b)| b == &binding) { return Ok(binding.clone()); }
                     if !binding.enabled {
-                        if let Some((id, _)) = active.take() { unsafe { UnregisterHotKey(std::ptr::null_mut(), id); } }
+                        if let Some((id, _)) = active.take() { if id != 0 { unsafe { UnregisterHotKey(std::ptr::null_mut(), id); } } }
                         mute.configure_ptt(false);
                         return Ok(binding.clone());
                     }
-                    if let Some((_, previous)) = active.as_mut() {
+                    if binding.passthrough {
+                        // Observed only: release any reservation and start from the current
+                        // state, so a key already held does not fire at once.
+                        if let Some((id, _)) = active.replace((0, binding.clone())) {
+                            if id != 0 { unsafe { UnregisterHotKey(std::ptr::null_mut(), id); } }
+                        }
+                        was_held = binding.held(down);
+                        mute.press_ptt(false);
+                        mute.configure_ptt(binding.hold);
+                        return Ok(binding.clone());
+                    }
+                    if let Some((_, previous)) = active.as_mut().filter(|(id, _)| *id != 0) {
                         if previous.key == binding.key && previous.ctrl == binding.ctrl && previous.alt == binding.alt && previous.shift == binding.shift {
                             *previous = binding.clone();
                             mute.configure_ptt(binding.hold);
@@ -211,7 +238,7 @@ fn run(
                     }
                     // Register first: a conflict must not silently disable the previous key.
                     if let Some((old, _)) = active.replace((id, binding.clone())) {
-                        unsafe { UnregisterHotKey(std::ptr::null_mut(), old); }
+                        if old != 0 { unsafe { UnregisterHotKey(std::ptr::null_mut(), old); } }
                     }
                     mute.configure_ptt(binding.hold);
                     Ok(binding.clone())
@@ -243,7 +270,7 @@ fn run(
         {
             if active
                 .as_ref()
-                .is_some_and(|(id, _)| message.wParam == *id as usize)
+                .is_some_and(|(id, _)| *id != 0 && message.wParam == *id as usize)
             {
                 if active.as_ref().is_some_and(|(_, b)| b.hold) {
                     mute.press_ptt(true);
@@ -253,9 +280,21 @@ fn run(
                 ctx.request_repaint();
             }
         }
+        if let Some((0, binding)) = &active {
+            // Observed binding: act on the moment the combination becomes held.
+            let held = binding.held(down);
+            if held && !was_held {
+                if binding.hold {
+                    mute.press_ptt(true);
+                } else {
+                    mute.toggle();
+                }
+                ctx.request_repaint();
+            }
+            was_held = held;
+        }
         if let Some((_, binding)) = &active {
             if binding.hold {
-                let down = |key: u16| unsafe { GetAsyncKeyState(key as i32) < 0 };
                 if !down(binding.key)
                     || (binding.ctrl && !down(0x11))
                     || (binding.alt && !down(0x12))
@@ -267,8 +306,10 @@ fn run(
         }
     }
     if let Some((id, _)) = active {
-        unsafe {
-            UnregisterHotKey(std::ptr::null_mut(), id);
+        if id != 0 {
+            unsafe {
+                UnregisterHotKey(std::ptr::null_mut(), id);
+            }
         }
     }
     mute.press_ptt(false);
@@ -326,6 +367,65 @@ mod tests {
             configured.sanitize();
             assert_eq!(configured.mic_shortcut, MicShortcut::default());
         }
+    }
+
+    #[test]
+    fn observed_shortcuts_allow_mouse_buttons_and_single_keys() {
+        // Left and right clicks are never offered.
+        assert!(!MicShortcut::keys().any(|key| key == 0x01 || key == 0x02));
+        let side = MicShortcut {
+            key: 0x05,
+            ctrl: false,
+            shift: false,
+            passthrough: true,
+            ..Default::default()
+        };
+        assert!(side.validate().is_ok());
+        assert_eq!(side.label(), "Souris : bouton latéral 1");
+        // A mouse button cannot be reserved with Windows: the observed mode is required.
+        assert!(MicShortcut {
+            passthrough: false,
+            ..side.clone()
+        }
+        .validate()
+        .is_err());
+        // A single letter is accepted only when the key is left to the game.
+        let letter = MicShortcut {
+            key: b'V' as u16,
+            ctrl: false,
+            shift: false,
+            passthrough: true,
+            ..Default::default()
+        };
+        assert!(letter.validate().is_ok());
+        // Saved preferences keep the mode, and older files default to the reserved mode.
+        let restored: MicShortcut =
+            serde_json::from_str(&serde_json::to_string(&side).unwrap()).unwrap();
+        assert_eq!(restored, side);
+        let old: MicShortcut = serde_json::from_str(r#"{"key":119,"ctrl":false,"shift":false}"#).unwrap();
+        assert!(!old.passthrough);
+    }
+
+    #[test]
+    fn held_requires_the_exact_modifiers() {
+        let pressed = |keys: &'static [u16]| move |key: u16| keys.contains(&key);
+        let letter = MicShortcut {
+            key: b'V' as u16,
+            ctrl: false,
+            shift: false,
+            passthrough: true,
+            ..Default::default()
+        };
+        assert!(letter.held(pressed(&[b'V' as u16])));
+        assert!(!letter.held(pressed(&[b'V' as u16, 0x11])), "Ctrl+V is not V");
+        assert!(!letter.held(pressed(&[0x11])));
+        let combo = MicShortcut {
+            passthrough: true,
+            ..Default::default()
+        };
+        assert!(combo.held(pressed(&[b'M' as u16, 0x11, 0x10])));
+        assert!(!combo.held(pressed(&[b'M' as u16, 0x11])), "Maj is missing");
+        assert!(!combo.held(pressed(&[b'M' as u16, 0x11, 0x10, 0x12])), "Alt is extra");
     }
 
     #[cfg(windows)]

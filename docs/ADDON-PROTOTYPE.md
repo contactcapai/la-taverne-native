@@ -54,7 +54,7 @@ du GUID du personnage.
 - Le client décode un sous-ensemble strict de chaîne Lua, **sans exécuter Lua**.
   Il refuse les fichiers tronqués, le code ajouté, les versions inconnues,
   les doublons d'emplacements et les valeurs hors limites.
-- Limites : 512 Kio par fichier, 19 emplacements d'équipement, 600 piles de sacs,
+- Limites : 2 Mio par fichier, 19 emplacements d'équipement, 600 piles de sacs,
   10 métiers et 20 fichiers suivis. La taille du cache est bornée à 6 Mo.
 - Une sauvegarde plus ancienne ou appartenant à une autre identité ne remplace
   pas silencieusement un relevé déjà importé. L'erreur s'affiche dans le panneau.

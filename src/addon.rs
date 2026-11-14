@@ -26,6 +26,118 @@ pub struct Snapshot {
     pub dungeons: Vec<Dungeon>,
     #[serde(default)]
     pub economy: Economy,
+    /// Result of `/taverne diag`. Optional and read leniently: a malformed block is dropped
+    /// without rejecting the rest of the export.
+    #[serde(default, deserialize_with = "lenient_diag")]
+    pub diag: Option<Diag>,
+    /// Third-party addons whose data appears in this export (block name -> addon name).
+    #[serde(default, deserialize_with = "lenient_sources")]
+    pub sources: std::collections::BTreeMap<String, String>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Diag {
+    pub at: i64,
+    pub build: String,
+    pub build_number: String,
+    #[serde(default)]
+    pub interface: u32,
+    #[serde(default)]
+    pub project_id: i64,
+    pub apis: std::collections::BTreeMap<String, bool>,
+    pub addons: Vec<String>,
+    pub comm: String,
+    #[serde(default)]
+    pub comm_result: String,
+}
+impl Diag {
+    fn valid(&self) -> bool {
+        let now = chrono::Utc::now().timestamp();
+        (1_000_000_000..=now + 300).contains(&self.at)
+            && text_ok(&self.build, 32)
+            && text_ok(&self.build_number, 32)
+            && text_ok(&self.comm_result, 40)
+            && ["ok", "pending", "no-echo", "no-api", "instance", "refused"]
+                .contains(&self.comm.as_str())
+            && self.apis.len() <= 64
+            && self.apis.keys().all(|k| !k.is_empty() && text_ok(k, 80))
+            && self.addons.len() <= 100
+            && self.addons.iter().all(|a| !a.is_empty() && text_ok(a, 60))
+    }
+    pub fn comm_label(&self) -> &'static str {
+        match self.comm.as_str() {
+            "ok" => "reçu en retour (monde ouvert)",
+            "pending" => "envoyé, relevé fait avant la réponse",
+            "no-echo" => "envoyé, aucun retour",
+            "instance" => "non essayé : en instance",
+            "refused" => "refusé par le client",
+            _ => "API absente",
+        }
+    }
+    /// Plain-text report, meant to be copied and pasted.
+    pub fn report(&self, addon_version: &str) -> String {
+        let date = chrono::DateTime::from_timestamp(self.at, 0)
+            .map(|d| {
+                d.with_timezone(&chrono::Local)
+                    .format("%d/%m/%Y à %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_else(|| "date inconnue".into());
+        let list = |wanted: bool| {
+            let names: Vec<&str> = self
+                .apis
+                .iter()
+                .filter(|(_, present)| **present == wanted)
+                .map(|(name, _)| name.as_str())
+                .collect();
+            if names.is_empty() {
+                "aucune".to_string()
+            } else {
+                names.join(", ")
+            }
+        };
+        format!(
+            "Diagnostic La Taverne (addon {addon_version}) du {date}\nClient : {} (build {}), interface {}, projet {}\nAPI présentes : {}\nAPI absentes : {}\nMessage d’addon : {} [{}]\nAddons actifs ({}) : {}",
+            self.build,
+            self.build_number,
+            self.interface,
+            self.project_id,
+            list(true),
+            list(false),
+            self.comm_label(),
+            self.comm_result,
+            self.addons.len(),
+            if self.addons.is_empty() {
+                "aucun listé".to_string()
+            } else {
+                self.addons.join(", ")
+            }
+        )
+    }
+}
+fn lenient_diag<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Diag>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value::<Diag>(value)
+        .ok()
+        .filter(Diag::valid))
+}
+fn lenient_sources<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<std::collections::BTreeMap<String, String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(
+        serde_json::from_value::<std::collections::BTreeMap<String, String>>(value)
+            .ok()
+            .filter(|sources| {
+                sources.len() <= 10
+                    && sources.iter().all(|(k, v)| {
+                        !k.is_empty() && !v.is_empty() && text_ok(k, 40) && text_ok(v, 80)
+                    })
+            })
+            .unwrap_or_default(),
+    )
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Economy {
@@ -495,6 +607,62 @@ mod tests {
         let mut bad = s.clone();
         bad.dungeons = vec![s.dungeons[0].clone(); 61];
         assert!(bad.validate().is_err());
+    }
+    #[test]
+    fn diagnostic_from_the_mocked_game_is_read_and_reported() {
+        let s = parse_saved_variables(include_bytes!(
+            "../addon/tests/generated-diag-snapshot.lua"
+        ))
+        .unwrap();
+        assert_eq!(s.addon_version, "0.5.3");
+        assert!(s.sources.is_empty());
+        let diag = s.diag.expect("diag");
+        assert_eq!(diag.comm, "ok");
+        assert_eq!(diag.project_id, 18);
+        assert!(diag.apis["C_ChatInfo.SendAddonMessage"]);
+        assert!(!diag.apis["GetItemInfo"]);
+        assert_eq!(diag.addons, ["Questie", "ForeverDungeonJournal"]);
+        let report = diag.report(&s.addon_version);
+        assert!(report.contains("interface 16001"));
+        assert!(report.contains("API absentes : C_AuctionHouse.GetBrowseResults"));
+        assert!(report.contains("reçu en retour"));
+        assert!(report.contains("Addons actifs (2) : Questie, ForeverDungeonJournal"));
+    }
+    #[test]
+    fn exports_without_or_with_a_malformed_diagnostic_are_still_read() {
+        // Older addon: no diag, no sources.
+        let s = parse_saved_variables(lua(&fixture()).as_bytes()).unwrap();
+        assert!(s.diag.is_none() && s.sources.is_empty());
+        let good = serde_json::json!({"at":1700000000,"build":"1.60.1","buildNumber":"70338",
+            "interface":16001,"projectId":18,"apis":{"GetMoney":true},"addons":["Questie"],
+            "comm":"no-echo","commResult":"0"});
+        let mut v = fixture();
+        v["diag"] = good.clone();
+        v["sources"] = serde_json::json!({"dungeons":"ForeverDungeonJournal"});
+        let s = parse_saved_variables(lua(&v).as_bytes()).unwrap();
+        assert_eq!(s.diag.as_ref().unwrap().comm, "no-echo");
+        assert_eq!(s.sources["dungeons"], "ForeverDungeonJournal");
+        // Out-of-bounds or malformed blocks are dropped; the character is still read.
+        let mut wrong_comm = good.clone();
+        wrong_comm["comm"] = "autre".into();
+        let mut too_many = good.clone();
+        too_many["addons"] = serde_json::Value::Array(vec!["A".into(); 101]);
+        let mut long_key = good.clone();
+        long_key["apis"] = serde_json::json!({"x".repeat(81): true});
+        for bad in [
+            serde_json::json!("texte"),
+            serde_json::json!({"at":1700000000}),
+            wrong_comm,
+            too_many,
+            long_key,
+        ] {
+            let mut v = fixture();
+            v["diag"] = bad;
+            v["sources"] = serde_json::json!({"dungeons": "x".repeat(81)});
+            let s = parse_saved_variables(lua(&v).as_bytes()).unwrap();
+            assert!(s.diag.is_none() && s.sources.is_empty());
+            assert_eq!(s.name, "Élodie");
+        }
     }
     fn fixture() -> serde_json::Value {
         serde_json::json!({"schemaVersion":1,"addonVersion":"0.1.0","capturedAt":1700000000,

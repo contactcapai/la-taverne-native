@@ -1,4 +1,4 @@
-# Expérience en jeu — La Taverne 0.3.0
+# Expérience en jeu — La Taverne (écrit pour la 0.3.0, addon actuel : 0.5.3)
 
 La chope de mini-carte ouvre un panneau dédié. Son déplacement ne déclenche plus l’ouverture du panneau au relâchement. Sa position est conservée par personnage ; elle suit les changements de taille de la mini-carte, avec placement adapté aux formes rondes et carrées. `/taverne reset` replace la chope et recentre le panneau.
 

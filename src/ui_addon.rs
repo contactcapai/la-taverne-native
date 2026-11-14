@@ -44,6 +44,9 @@ impl Source {
                     self.error.clear();
                     if let Some(previous) = &self.snapshot {
                         snapshot.economy.merge_previous(&previous.economy);
+                        if snapshot.diag.is_none() {
+                            snapshot.diag = previous.diag.clone();
+                        }
                     }
                     if self.snapshot.as_ref() != Some(&snapshot) {
                         self.snapshot = Some(snapshot);
@@ -57,6 +60,9 @@ impl Source {
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
+    /// Characters published in the group memory (kept on the group server, visible offline).
+    #[serde(default)]
+    published: Vec<PathBuf>,
     #[serde(default)]
     shared: Vec<PathBuf>,
     #[serde(default)]
@@ -226,6 +232,89 @@ impl AddonPanel {
                 self.install_status = "Installation de l'addon…".into();
             }
             Err(e) => self.install_status = format!("Installation indisponible : {e}"),
+        }
+    }
+    /// Projection published in the group memory: identity, professions and learned recipes
+    /// of the characters the player ticked. No bags, no equipment, no paths.
+    pub fn group_characters(&self) -> Vec<crate::group::Character> {
+        use crate::group::{Character, Profession, Recipe, MAX_CHARACTERS, MAX_RECIPES};
+        // Limits are in bytes on the wire: cut on a character boundary.
+        fn fit(text: &str, max: usize) -> String {
+            let clean = model::clean_text(text, max);
+            let mut end = clean.len().min(max);
+            while !clean.is_char_boundary(end) {
+                end -= 1;
+            }
+            clean[..end].to_string()
+        }
+        let now = chrono::Utc::now().timestamp();
+        let mut latest: std::collections::BTreeMap<String, Character> = Default::default();
+        for source in self
+            .saved
+            .sources
+            .iter()
+            .filter(|source| self.saved.published.contains(&source.path))
+        {
+            let Some(s) = source.snapshot.as_ref() else {
+                continue;
+            };
+            let mut seen = std::collections::BTreeSet::new();
+            let mut character = Character {
+                key: fit(&format!("{}:{}", s.realm, s.guid), 140),
+                name: fit(&view::display_name(source, s), 81),
+                realm: fit(&s.realm, 80),
+                level: s.level,
+                race: fit(&s.race, 64),
+                class_name: fit(&s.class_name, 64),
+                faction: fit(&s.faction, 40),
+                captured_at: s.captured_at,
+                main: self.saved.main.as_ref() == Some(&source.path),
+                professions: s
+                    .professions
+                    .iter()
+                    .take(10)
+                    .map(|p| Profession {
+                        name: fit(&p.name, 64),
+                        rank: p.rank,
+                        max_rank: p.max_rank,
+                    })
+                    .collect(),
+                recipes: s
+                    .economy
+                    .recipes
+                    .iter()
+                    .filter(|r| seen.insert(r.id))
+                    .take(MAX_RECIPES)
+                    .map(|r| Recipe {
+                        id: r.id,
+                        name: fit(&r.name, 120),
+                        profession: fit(&r.profession, 64),
+                        item_id: r.item_id,
+                        captured_at: r.captured_at,
+                    })
+                    .collect(),
+            };
+            // One invalid character must never block the others.
+            if character.valid(now)
+                && latest
+                    .get(&character.key)
+                    .is_none_or(|old| old.captured_at <= character.captured_at)
+            {
+                // The same character imported from two files stays the main one.
+                character.main |= latest.get(&character.key).is_some_and(|old| old.main);
+                latest.insert(character.key.clone(), character);
+            } else if character.main {
+                if let Some(kept) = latest.get_mut(&character.key) {
+                    kept.main = true;
+                }
+            }
+        }
+        latest.into_values().take(MAX_CHARACTERS).collect()
+    }
+    pub fn unpublish_all(&mut self) {
+        if !self.saved.published.is_empty() {
+            self.saved.published.clear();
+            self.save();
         }
     }
     pub fn shared_adventures(&self) -> Vec<crate::model::shared_adventures::SharedAdventure> {
@@ -681,6 +770,7 @@ mod tests {
                     snapshot: Some(sample()),
                     error: String::new(),
                 }],
+                published: vec![],
                 automatic: false,
             },
             worker: None,
@@ -711,6 +801,93 @@ mod tests {
         assert!(panel.shared_adventures().is_empty());
     }
     #[test]
+    fn group_projection_publishes_only_ticked_characters_without_private_data() {
+        let path = PathBuf::from("fixture-economy.lua");
+        let mut snapshot = addon::parse_saved_variables(include_bytes!(
+            "../addon/tests/generated-economy-snapshot.lua"
+        ))
+        .unwrap();
+        snapshot.captured_at = chrono::Utc::now().timestamp() - 600;
+        for recipe in &mut snapshot.economy.recipes {
+            recipe.captured_at = snapshot.captured_at;
+        }
+        snapshot.guild = "Guilde très privée".into();
+        snapshot.bags = vec![addon::ExportItem {
+            id: 4242,
+            name: "Trésor caché du sac".into(),
+            slot: 1,
+            count: 3,
+            bag: 0,
+        }];
+        snapshot.equipment = vec![addon::ExportItem {
+            id: 4343,
+            name: "Épée portée en secret".into(),
+            slot: 16,
+            count: 1,
+            bag: 0,
+        }];
+        let mut panel = AddonPanel {
+            cached_snapshots: Arc::default(),
+            snapshots_revision: 1,
+            installation: None,
+            install_status: String::new(),
+            view: Default::default(),
+            discovery: None,
+            saved: Saved {
+                shared: vec![path.clone()],
+                share_quests: true,
+                main: Some(path.clone()),
+                wow_folder: None,
+                sources: vec![
+                    Source {
+                        path: path.clone(),
+                        snapshot: Some(snapshot.clone()),
+                        error: String::new(),
+                    },
+                    // The same character imported twice counts once.
+                    Source {
+                        path: PathBuf::from("copie.lua"),
+                        snapshot: Some(snapshot.clone()),
+                        error: String::new(),
+                    },
+                ],
+                published: vec![],
+                automatic: false,
+            },
+            worker: None,
+            queued_refresh: false,
+            last_check: Instant::now(),
+            selected: None,
+            search: String::new(),
+            status: String::new(),
+        };
+        // Sharing in the voice room is a separate consent: nothing is published by default.
+        assert!(panel.group_characters().is_empty());
+        panel.saved.published = vec![path, PathBuf::from("copie.lua")];
+        let characters = panel.group_characters();
+        assert_eq!(characters.len(), 1);
+        let published = &characters[0];
+        assert!(published.main && published.valid(chrono::Utc::now().timestamp()));
+        assert_eq!(published.recipes.len(), snapshot.economy.recipes.len());
+        assert_eq!(published.professions.len(), snapshot.professions.len());
+        let wire = serde_json::to_string(&characters).unwrap();
+        for private in [
+            "bags",
+            "equipment",
+            "guid\"",
+            "prices",
+            "copper",
+            "fixture",
+            "guild",
+            "Guilde très privée",
+        ] {
+            assert!(!wire.contains(private), "{private} must not be published");
+        }
+        for item in snapshot.bags.iter().chain(&snapshot.equipment) {
+            assert!(!wire.contains(&item.name), "{} must stay private", item.name);
+        }
+    }
+    #[test]
     fn addon_new_source_is_not_lost_when_an_import_is_already_running() {
         let (tx, rx) = mpsc::sync_channel(1);
         let mut panel = AddonPanel {
@@ -733,6 +910,7 @@ mod tests {
                     snapshot: None,
                     error: String::new(),
                 }],
+                published: vec![],
                 automatic: false,
             },
             worker: Some(rx),

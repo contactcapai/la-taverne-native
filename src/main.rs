@@ -11,6 +11,8 @@ mod chat_images;
 mod credentials;
 mod dsp;
 mod file_picker;
+mod group;
+mod group_sync;
 mod hotkey;
 mod item_preview;
 mod local_youtube;
@@ -19,6 +21,7 @@ mod mic_setup;
 mod model;
 mod music;
 mod network;
+mod persist;
 #[path = "../server/process_tree.rs"]
 mod process_tree;
 mod protocol;
@@ -184,6 +187,15 @@ struct App {
     diagnostic_session: bool,
     data: AppData,
     file: std::path::PathBuf,
+    saver: persist::Saver,
+    data_warning: Option<String>,
+    /// Automatic return to the room after an unexpected loss: (attempt, when to try).
+    rejoin: Option<(u32, Instant)>,
+    /// The connection now in flight is automatic attempt number n.
+    rejoining: Option<u32>,
+    group: group_sync::GroupSync,
+    group_forget_confirm: bool,
+    group_key_draft: String,
     code: String,
     status: String,
     notice: String,
@@ -265,14 +277,13 @@ impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         ui_theme::apply(&cc.egui_ctx);
         let file = model::data_dir().join("client.json");
-        let (mut data, status) = if file.exists() {
-            match AppData::load(&file) {
-                Ok(d) => (d, "Hors ligne".into()),
-                Err(e) => (AppData::default(), e),
-            }
-        } else {
-            (AppData::default(), "Hors ligne".into())
-        };
+        // An unreadable file is set aside (or saving is blocked) before any automatic save.
+        let persist::Loaded {
+            mut data,
+            warning: data_warning,
+            blocked: save_blocked,
+        } = persist::load(&file);
+        let status: String = "Hors ligne".into();
         if data.settings.server.starts_with("ws://127.0.0.1") {
             data.settings.server = "tcp://127.0.0.1:8790".into();
         }
@@ -423,6 +434,13 @@ impl App {
             diagnostic_music,
             diagnostic_session,
             data,
+            saver: persist::Saver::new(file.clone(), save_blocked),
+            data_warning,
+            rejoin: None,
+            rejoining: None,
+            group: group_sync::GroupSync::new(ui_calendar::identity_token()),
+            group_forget_confirm: false,
+            group_key_draft: String::new(),
             file,
             code,
             status,
@@ -588,6 +606,8 @@ impl App {
         }
     }
     fn leave(&mut self) {
+        self.rejoin = None;
+        self.rejoining = None;
         self.reconnecting = false;
         self.connection_health.clear();
         self.audio_recover_at = None;
@@ -612,6 +632,28 @@ impl App {
         }
         self.status = "Hors ligne".into();
         self.retry = Instant::now();
+    }
+    /// Plans automatic attempt number `attempt`, or gives up once the delays are exhausted.
+    fn schedule_rejoin(&mut self, attempt: u32, reason: &str) {
+        if !should_rejoin(reason) {
+            self.rejoin = None;
+            self.status = reason.into();
+            return;
+        }
+        match rejoin_delay(attempt) {
+            Some(delay) => {
+                self.rejoin = Some((attempt, Instant::now() + delay));
+                self.status = format!(
+                    "Connexion perdue · nouvelle tentative dans {} s",
+                    delay.as_secs()
+                );
+            }
+            None => {
+                self.rejoin = None;
+                self.status =
+                    "Connexion perdue. Les tentatives automatiques sont arrêtées : entrez de nouveau dans le salon.".into();
+            }
+        }
     }
     fn switch_room(&mut self, room: &str) {
         if self.data.settings.room == room {
@@ -685,6 +727,42 @@ impl App {
             self.data.settings.music_api = api;
         }
         self.craft_panel.poll(&mut self.data);
+        // Calendar: silent refresh and reminders, even when its page is closed.
+        // Render checks stay offline.
+        if self.render_check.is_none() {
+            self.addon_panel.configure_calendar(
+                &self.character_api,
+                &self.code,
+                &self.data.settings.name,
+            );
+            // Group memory: publish what the player chose, fetch what friends published.
+            self.group.configure(
+                &self.character_api,
+                &self.code,
+                &self.data.settings.name,
+            );
+            let panel = &self.addon_panel;
+            self.group.tick(|| panel.group_characters());
+            self.craft_panel
+                .workshop
+                .observe_group(self.group.rows(), self.group.revision);
+            let reminders = self.addon_panel.calendar_tick();
+            if let Some(reminder) = reminders.first() {
+                self.notice = format!(
+                    "Rappel : {} commence dans {} min ({}).",
+                    reminder.dungeon,
+                    reminder.minutes,
+                    chrono::DateTime::from_timestamp(reminder.starts, 0)
+                        .map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string())
+                        .unwrap_or_default()
+                );
+                self.notice_until = Some(Instant::now() + Duration::from_secs(120));
+                self.play_effect("arrival-tavern.wav", self.data.settings.cheers_volume.max(0.4));
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                    egui::UserAttentionType::Informational,
+                ));
+            }
+        }
         self.speakers
             .retain(|_, at| at.elapsed() < Duration::from_millis(500));
         if self
@@ -730,9 +808,20 @@ impl App {
             match result {
                 Ok(n) => self.network = Some(n),
                 Err(e) => {
-                    self.status = e;
                     self.retry = Instant::now();
+                    match self.rejoining.take() {
+                        Some(attempt) => self.schedule_rejoin(attempt + 1, &e),
+                        None => self.status = e,
+                    }
                 }
+            }
+        }
+        if let Some((attempt, at)) = self.rejoin {
+            if self.connecting.is_none() && self.network.is_none() && Instant::now() >= at {
+                self.connect();
+                // `connect` starts from a clean state; mark this one as automatic afterwards.
+                self.rejoining = Some(attempt);
+                self.status = "Connexion perdue · nouvelle tentative en cours…".into();
             }
         }
         let events = self.network.as_ref().map(|n| n.poll()).unwrap_or_default();
@@ -747,7 +836,11 @@ impl App {
                     self.people = participants.clone();
                     self.update_people(participants);
                     self.jukebox = jukebox;
-                    self.status = "Dans le salon".into();
+                    self.status = if self.rejoining.take().is_some() {
+                        "De retour dans le salon".into()
+                    } else {
+                        "Dans le salon".into()
+                    };
                     if self.data.settings.auto_connect
                         && !self.diagnostic_session
                         && !self.code.is_empty()
@@ -895,8 +988,31 @@ impl App {
                 }
                 ServerMessage::Error { message } => self.status = message,
                 ServerMessage::Disconnected { reason } => {
+                    // The room was joined, or an automatic attempt was under way: come back
+                    // alone. A refusal by the server or a session opened elsewhere stops it.
+                    let attempt = match (self.rejoining, self.identity.is_empty()) {
+                        (Some(attempt), _) => Some(attempt + 1),
+                        (None, false) => Some(0),
+                        (None, true) => None,
+                    };
+                    let first_loss = self.rejoining.is_none() && attempt.is_some();
                     self.leave();
-                    self.status = reason;
+                    match attempt.filter(|_| {
+                        should_rejoin(&reason)
+                            && !self.code.is_empty()
+                            && self.render_check.is_none()
+                    }) {
+                        Some(attempt) => {
+                            if first_loss && should_rejoin(&reason) {
+                                self.play_effect(
+                                    "departure-tavern.wav",
+                                    self.data.settings.cheers_volume.max(0.4),
+                                );
+                            }
+                            self.schedule_rejoin(attempt, &reason);
+                        }
+                        None => self.status = reason,
+                    }
                 }
                 _ => {}
             }
@@ -1186,7 +1302,9 @@ impl App {
                         std::fs::write(self.file.with_file_name("diagnostic-state.json"), bytes);
                 }
             }
-            if let Err(e) = self.data.save(&self.file) {
+            // Serialised and written off this thread, and only when something changed.
+            self.saver.autosave(&self.data);
+            if let Some(e) = self.saver.error() {
                 self.status = e
             }
             self.last_save = Instant::now();
@@ -1543,12 +1661,69 @@ fn select(ui: &mut egui::Ui, label: &str, value: &mut String, options: &[&str]) 
             }
         });
 }
+/// Wait before automatic attempt number `attempt` (0 is the first): 1, 2, 5, 10 s, then 30 s
+/// for about ten minutes, then nothing.
+fn rejoin_delay(attempt: u32) -> Option<Duration> {
+    match attempt {
+        0 => Some(Duration::from_secs(1)),
+        1 => Some(Duration::from_secs(2)),
+        2 => Some(Duration::from_secs(5)),
+        3 => Some(Duration::from_secs(10)),
+        4..=23 => Some(Duration::from_secs(30)),
+        _ => None,
+    }
+}
+/// A refusal by the server, a removal or the same identity joining elsewhere must not be
+/// answered by coming back in a loop.
+fn should_rejoin(reason: &str) -> bool {
+    !["Admission refusée", "DuplicateIdentity", "ParticipantRemoved", "RoomDeleted"]
+        .iter()
+        .any(|stop| reason.contains(stop))
+}
+#[cfg(test)]
+mod rejoin_tests {
+    use super::*;
+    #[test]
+    fn delays_grow_then_stop_after_about_ten_minutes() {
+        let delays: Vec<u64> = (0..30)
+            .map_while(rejoin_delay)
+            .map(|d| d.as_secs())
+            .collect();
+        assert_eq!(&delays[..5], [1, 2, 5, 10, 30]);
+        assert_eq!(delays.len(), 24);
+        let total: u64 = delays.iter().sum();
+        assert!((600..=660).contains(&total), "{total}");
+        assert!(rejoin_delay(24).is_none());
+    }
+    #[test]
+    fn refusals_and_takeovers_are_not_retried() {
+        assert!(should_rejoin("Connexion média fermée : SignalClose"));
+        assert!(should_rejoin("Délai de connexion média dépassé"));
+        assert!(should_rejoin("Le serveur ne répond plus"));
+        assert!(!should_rejoin("Admission refusée (401 Unauthorized)"));
+        assert!(!should_rejoin("Connexion média fermée : DuplicateIdentity"));
+        assert!(!should_rejoin("Connexion média fermée : ParticipantRemoved"));
+        assert!(!should_rejoin("Connexion média fermée : RoomDeleted"));
+    }
+}
+/// Where the data shown by La Taverne comes from. Third-party addons are read on the player's
+/// own PC when installed; none of their data is bundled with La Taverne.
+const CREDITS: &[&str] = &[
+    "La Taverne lit d’abord ce que le jeu fournit lui-même, par son propre addon.",
+    "Quêtes de donjon : addon ForeverDungeonJournal, s’il est installé chez vous.",
+    "Prix relevés en jeu : hôtel des ventes affiché et addon Auctionator, s’il est installé.",
+    "Prix et historique en ligne : AHledger (ahledger.com), conservés le temps permis par le service, jamais archivés.",
+    "Fiches de personnages : API Blizzard Forever, par le serveur du groupe. Aperçus d’objets : Wowhead.",
+    "Les addons tiers sont lus s’ils sont présents, jamais recopiés. Sans eux, la fonction concernée s’efface.",
+    "La Taverne n’est pas affiliée à Blizzard Entertainment ni aux auteurs de ces addons et services.",
+    "Bibliothèques logicielles : voir docs/DEPENDENCIES.md et le dossier licenses.",
+];
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.sync_mute();
         if let Some(binding) = self.mic_hotkey.poll() {
             self.data.settings.mic_shortcut = binding;
-            if let Err(error) = self.data.save(&self.file) {
+            if let Err(error) = self.saver.save_now(&self.data) {
                 self.mic_hotkey.error =
                     Some(format!("Raccourci appliqué, mais non mémorisé : {error}"));
             }
@@ -1582,6 +1757,19 @@ impl eframe::App for App {
             i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::D)
         }) {
             self.deafened = !self.deafened;
+        }
+        if let Some(warning) = self.data_warning.clone() {
+            egui::TopBottomPanel::top("data-warning").show(ctx, |ui| {
+                ui.add_space(6.);
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(GOLD, "Données :");
+                    ui.label(warning);
+                    if ui.button("Compris").clicked() {
+                        self.data_warning = None;
+                    }
+                });
+                ui.add_space(6.);
+            });
         }
         egui::TopBottomPanel::top("header")
             .exact_height(70.)
@@ -1664,6 +1852,8 @@ impl eframe::App for App {
                                     ui,
                                     if self.connecting.is_some() {
                                         "Connexion…"
+                                    } else if self.rejoin.is_some() {
+                                        "Arrêter les tentatives"
                                     } else {
                                         "Entrer dans le salon"
                                     },
@@ -1675,7 +1865,11 @@ impl eframe::App for App {
                             .inner
                             .clicked()
                         {
-                            self.connect();
+                            if self.rejoin.is_some() {
+                                self.leave();
+                            } else {
+                                self.connect();
+                            }
                         }
                         if ui_theme::control_button(
                             ui,
@@ -1931,7 +2125,7 @@ impl eframe::App for App {
         self.ambience = None;
         self.effect = None;
         self.sync_settings();
-        let _ = self.data.save(&self.file);
+        self.saver.shutdown(&self.data);
     }
 }
 impl App {
@@ -2128,13 +2322,80 @@ impl App {
                             );
                             if ui.button("Enregistrer les réglages").clicked() {
                                 self.sync_settings();
-                                self.status = match self.data.save(&self.file) {
+                                self.status = match self.saver.save_now(&self.data) {
                                     Ok(()) => "Réglages enregistrés.".into(),
                                     Err(e) => e,
                                 };
                             }
                             ui.separator();
                             self.updates.ui(ui, &mut self.data.settings);
+                            ui.separator();
+                            egui::CollapsingHeader::new("Mémoire du groupe").show(ui, |ui| {
+                                let (members, characters, mine) = self.group.summary();
+                                ui.label(format!(
+                                    "{members} membre(s) · {characters} personnage(s) publié(s), dont {mine} à vous."
+                                ));
+                                ui.small("Pour publier un personnage : Mon personnage → sa fiche → « Publier ce personnage dans la mémoire du groupe ». Rien n’est publié sans cette case. Une fiche non mise à jour pendant 90 jours est retirée.");
+                                if !self.group.status.is_empty() {
+                                    ui.colored_label(GOLD, &self.group.status);
+                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    if self.group_forget_confirm {
+                                        if ui.button("Confirmer : tout retirer").clicked() {
+                                            self.addon_panel.unpublish_all();
+                                            self.group.forget();
+                                            self.group_forget_confirm = false;
+                                        }
+                                        if ui.small_button("Garder").clicked() {
+                                            self.group_forget_confirm = false;
+                                        }
+                                    } else if ui.button("Tout retirer du serveur…").clicked() {
+                                        self.group_forget_confirm = true;
+                                    }
+                                });
+                                ui.add_space(6.);
+                                ui.strong("Clé de groupe");
+                                ui.small("Elle prouve que vos inscriptions et votre fiche sont les vôtres. Copiez-la avant de changer de PC ou de réinstaller, puis collez-la ici sur le nouveau. Ne la donnez à personne.");
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.button("Copier ma clé de groupe").clicked() {
+                                        ui.ctx().copy_text(self.group.token().to_string());
+                                        self.group.status = "Clé copiée. Gardez-la en lieu sûr.".into();
+                                    }
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.group_key_draft)
+                                            .hint_text("Coller une clé venant d’un autre PC")
+                                            .password(true)
+                                            .char_limit(64)
+                                            .desired_width(230.),
+                                    );
+                                    if ui
+                                        .add_enabled(
+                                            !self.group_key_draft.trim().is_empty(),
+                                            egui::Button::new("Utiliser cette clé"),
+                                        )
+                                        .clicked()
+                                    {
+                                        match ui_calendar::replace_identity(&self.group_key_draft) {
+                                            Ok(token) => {
+                                                self.addon_panel.set_identity(token.clone());
+                                                self.group.set_token(token);
+                                                self.group_key_draft.clear();
+                                                self.group.status = "Clé adoptée. L’ancienne est conservée dans le dossier de données.".into();
+                                            }
+                                            Err(error) => self.group.status = error,
+                                        }
+                                    }
+                                });
+                            });
+                            egui::CollapsingHeader::new("Sources et remerciements").show(
+                                ui,
+                                |ui| {
+                                    for line in CREDITS {
+                                        ui.label(*line);
+                                    }
+                                    ui.hyperlink_to("Prices from AHledger", "https://ahledger.com");
+                                },
+                            );
                         }
                         "profile" => {
                             ui_theme::section_heading(ui, "Votre identité");
