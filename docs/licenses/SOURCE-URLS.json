@@ -1,0 +1,15 @@
+{
+  "egui/LICENSE-MIT": "https://raw.githubusercontent.com/emilk/egui/44cdd653e2317d300fb8a6c9c36b03f23991e803/LICENSE-MIT",
+  "egui/LICENSE-APACHE": "https://raw.githubusercontent.com/emilk/egui/44cdd653e2317d300fb8a6c9c36b03f23991e803/LICENSE-APACHE",
+  "livekit/LICENSE": "https://raw.githubusercontent.com/livekit/rust-sdks/88705b15086ecbe2c26ee91ede6203f974a0fc62/LICENSE",
+  "symphonia/LICENSE": "https://raw.githubusercontent.com/pdeljanov/Symphonia/6d533f26150953a882a6a111ebd13f0abf7129d5/LICENSE",
+  "native/libwebrtc-webrtc-a545de4-LICENSE.md": "https://github.com/livekit/rust-sdks/releases/download/webrtc-a545de4/webrtc-win-x64-release.zip",
+  "native/libwebrtc-webrtc-a545de4-args.gn": "https://github.com/livekit/rust-sdks/releases/download/webrtc-a545de4/webrtc-win-x64-release.zip",
+  "server/LiveKit-Server-LICENSE": "livekit-server 1.13.11 official release archive, local server/tools/LICENSE",
+  "livekit/PROVENANCE-TAVERNE.md": "local copy: vendor/livekit/PROVENANCE-TAVERNE.md",
+  "livekit/taverne-stereo.patch": "local patch: vendor/livekit/taverne-stereo.patch",
+  "rust/rfd-0.15.4/LICENSE": "https://crates.io/api/v1/crates/rfd/0.15.4/download",
+  "rust/scraper-0.24.0/LICENSE": "https://crates.io/api/v1/crates/scraper/0.24.0/download",
+  "rust/getrandom-0.2.17/LICENSE-MIT": "https://crates.io/api/v1/crates/getrandom/0.2.17/download",
+  "rust/getrandom-0.2.17/LICENSE-APACHE": "https://crates.io/api/v1/crates/getrandom/0.2.17/download"
+}

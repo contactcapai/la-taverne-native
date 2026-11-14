@@ -1,0 +1,24 @@
+# Optional local media only. No production network, labels, domains or services.
+# Prepare runtime/livekit.yaml from livekit-isolated.example.yaml first.
+name: la-taverne-native-local
+services:
+  native-media:
+    image: livekit/livekit-server:v1.13.11
+    command: ["--config", "/etc/livekit/native.yaml", "--bind", "0.0.0.0"]
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./runtime/livekit.yaml:/etc/livekit/native.yaml:ro
+    ports:
+      - "127.0.0.1:17880:17880/tcp"
+      - "127.0.0.1:17881:17881/tcp"
+      - "127.0.0.1:17882:17882/udp"
+    mem_limit: 768m
+    cpus: 1.0
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"

@@ -1,0 +1,181 @@
+{
+  "version": 5,
+  "engine": {
+    "blockMs": 85.33333333333333,
+    "intervalMs": 21.333333333333332,
+    "splitComputation": true
+  },
+  "formantBaseHz": 120,
+  "races": {
+    "Orc": {
+      "immersive": {
+        "pitch": -3,
+        "formants": -2.5,
+        "bassDb": 3,
+        "saturation": 0.3,
+        "echo": 0,
+        "gain": 0.85
+      },
+      "comic": {
+        "pitch": -6,
+        "formants": -4,
+        "bassDb": 5,
+        "saturation": 0.8,
+        "echo": 0.03,
+        "gain": 0.7
+      }
+    },
+    "Mort-vivant": {
+      "immersive": {
+        "pitch": -1,
+        "formants": 2,
+        "bassDb": -4,
+        "saturation": 0.45,
+        "echo": 0.035,
+        "delayMs": 32,
+        "gain": 0.85
+      },
+      "comic": {
+        "pitch": -3,
+        "formants": 4,
+        "bassDb": -7,
+        "saturation": 1.1,
+        "echo": 0.14,
+        "delayMs": 48,
+        "gain": 0.7
+      }
+    },
+    "Tauren": {
+      "immersive": {
+        "pitch": -4,
+        "formants": -4.5,
+        "bassDb": 4,
+        "saturation": 0.08,
+        "echo": 0,
+        "gain": 0.78
+      },
+      "comic": {
+        "pitch": -8,
+        "formants": -6,
+        "bassDb": 6,
+        "saturation": 0.2,
+        "echo": 0.025,
+        "delayMs": 35,
+        "gain": 0.6
+      }
+    },
+    "Troll": {
+      "immersive": {
+        "pitch": -1.5,
+        "formants": 1.5,
+        "bassDb": -2,
+        "saturation": 0.65,
+        "echo": 0,
+        "gain": 0.86
+      },
+      "comic": {
+        "pitch": -4,
+        "formants": 3,
+        "bassDb": -3,
+        "saturation": 1.4,
+        "echo": 0,
+        "gain": 0.72
+      }
+    },
+    "Éolide": {
+      "immersive": {
+        "pitch": 1,
+        "formants": 1.5,
+        "bassDb": -1.5,
+        "saturation": 0,
+        "echo": 0.035,
+        "delayMs": 55,
+        "gain": 0.95
+      },
+      "comic": {
+        "pitch": 3,
+        "formants": 3,
+        "bassDb": -3,
+        "saturation": 0,
+        "echo": 0.12,
+        "delayMs": 70,
+        "gain": 0.85
+      }
+    },
+    "Humain": {
+      "immersive": {
+        "pitch": -0.5,
+        "formants": -0.5,
+        "bassDb": 1,
+        "saturation": 0.05,
+        "echo": 0,
+        "gain": 0.96
+      },
+      "comic": {
+        "pitch": -2,
+        "formants": -1,
+        "bassDb": 2,
+        "saturation": 0.25,
+        "echo": 0.025,
+        "delayMs": 28,
+        "gain": 0.88
+      }
+    },
+    "Nain": {
+      "immersive": {
+        "pitch": -2.5,
+        "formants": -2,
+        "bassDb": 3,
+        "saturation": 0.7,
+        "echo": 0,
+        "gain": 0.8
+      },
+      "comic": {
+        "pitch": -5,
+        "formants": -3,
+        "bassDb": 4,
+        "saturation": 1.5,
+        "echo": 0,
+        "gain": 0.65
+      }
+    },
+    "Gnome": {
+      "immersive": {
+        "pitch": 3,
+        "formants": 2.5,
+        "bassDb": -3,
+        "saturation": 0.1,
+        "echo": 0,
+        "gain": 0.95
+      },
+      "comic": {
+        "pitch": 7,
+        "formants": 5,
+        "bassDb": -5,
+        "saturation": 0.25,
+        "echo": 0,
+        "gain": 0.85
+      }
+    },
+    "Elfe de la nuit": {
+      "immersive": {
+        "pitch": -1.5,
+        "formants": -1,
+        "bassDb": 1,
+        "saturation": 0,
+        "echo": 0.045,
+        "delayMs": 65,
+        "gain": 0.92
+      },
+      "comic": {
+        "pitch": -3,
+        "formants": -2,
+        "bassDb": 1.5,
+        "saturation": 0.1,
+        "echo": 0.16,
+        "delayMs": 85,
+        "gain": 0.8
+      }
+    }
+  }
+}

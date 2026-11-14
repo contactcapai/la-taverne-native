@@ -1,0 +1,43 @@
+# Dépôt public : liste blanche. Tout est exclu sauf ce qui est listé ici.
+# Restent hors dépôt : binaires livrés (dist, distribution-native), maquettes
+# (design), rapports de déploiement, journaux et preuves (server/runtime).
+/*
+!/.gitignore
+!/.gitattributes
+!/.cargo/
+!/.github/
+!/Cargo.toml
+!/Cargo.lock
+!/build.rs
+!/Construire.ps1
+!/Demarrer.cmd
+!/Mesurer.ps1
+!/README.md
+!/LICENSE
+!/CODE_SIGNING_POLICY.md
+!/AUDIO-PARITY.md
+!/src/
+!/vendor/
+!/addon/
+!/assets/
+!/scripts/
+!/docs/
+!/examples/
+!/server/
+# Seule la clé PUBLIQUE du canal de mise à jour est versionnée.
+!/distribution-native/
+/distribution-native/*
+!/distribution-native/public-key.txt
+
+# Binaires tiers récupérés par scripts/Fetch-MusicTools.ps1
+/assets/music-tools/*.gz
+# Assistant de mise à jour : compilé puis copié par Construire.ps1
+/assets/update-helper/*.exe
+
+# Générés localement
+target/
+/server/runtime/
+/server/tools/
+/server/api/server/
+*.pending
+*.tmp

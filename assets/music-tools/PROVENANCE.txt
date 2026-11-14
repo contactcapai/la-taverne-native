@@ -1,0 +1,8 @@
+Outils du jukebox La Taverne
+
+yt-dlp 2026.10.26 : https://github.com/yt-dlp/yt-dlp/releases/tag/2026.10.26
+Binaire officiel Windows vérifié avec SHA2-256SUMS. Sources et licences : https://github.com/yt-dlp/yt-dlp/tree/2026.10.26 ; voir yt-dlp-LICENSES.txt.
+Node.js 22.16.0 : https://nodejs.org/dist/v22.16.0/ ; voir Node-LICENSE.txt.
+FFmpeg 8.1.1 Windows Gyan : copie du binaire installé par WinGet sur ce PC ; voir FFmpeg-README.txt et FFmpeg-LICENSE.txt pour provenance, compilation et sources.
+
+Ces programmes sont invoqués sans shell. Aucune configuration yt-dlp personnelle, aucun compte et aucun cookie du navigateur ne sont utilisés. Les morceaux sont décodés en mémoire puis transmis dans une piste audio dédiée ; aucun catalogue audio n’est stocké sur disque.

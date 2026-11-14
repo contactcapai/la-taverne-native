@@ -1,0 +1,20 @@
+[
+  {
+    "name": "yt-dlp.exe",
+    "size": 23575744,
+    "sha256": "f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d",
+    "compressedBytes": 23357951
+  },
+  {
+    "name": "node.exe",
+    "size": 85119640,
+    "sha256": "c5ff4c736112dd483c750fd4149d30c8a116db1a49b8b3ec88be4b65e6c86c19",
+    "compressedBytes": 32379254
+  },
+  {
+    "name": "ffmpeg.exe",
+    "size": 227398656,
+    "sha256": "09948d4cdd0650da6ff5a87577469f2a218dc2615ae379f8f734d24c49de0f73",
+    "compressedBytes": 86304518
+  }
+]

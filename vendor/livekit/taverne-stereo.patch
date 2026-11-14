@@ -1,0 +1,49 @@
+diff --git a/src/room/participant/local_participant.rs b/src/room/participant/local_participant.rs
+index 231e3b2..9d0a313 100644
+--- a/src/room/participant/local_participant.rs
++++ b/src/room/participant/local_participant.rs
+@@ -463,7 +463,9 @@ impl LocalParticipant {
+                     }];
+                 }
+             }
+-            LocalTrack::Audio(_audio_track) => {
++            LocalTrack::Audio(audio_track) => {
++                // La Taverne: announce the PCM source channel count to the SFU.
++                declare_audio_channels(&mut req, audio_track.rtc_source().num_channels());
+                 // Setup audio encoding
+                 let audio_encoding =
+                     options.audio_encoding.as_ref().unwrap_or(&options::audio::MUSIC.encoding);
+@@ -1212,6 +1214,33 @@ impl LocalParticipant {
+     }
+ }
+ 
++fn declare_audio_channels(req: &mut proto::AddTrackRequest, channels: u32) {
++    #[allow(deprecated)]
++    { req.stereo = channels > 1; }
++    if channels > 1 {
++        req.audio_features.push(proto::AudioTrackFeature::TfStereo as i32);
++    }
++}
++
++#[cfg(test)]
++mod taverne_stereo_tests {
++    use super::*;
++    #[test]
++    #[allow(deprecated)]
++    fn mono_publication_does_not_request_stereo() {
++        let mut req=proto::AddTrackRequest::default();
++        declare_audio_channels(&mut req,1);
++        assert!(!req.stereo);assert!(req.audio_features.is_empty());
++    }
++    #[test]
++    #[allow(deprecated)]
++    fn stereo_publication_declares_both_protocol_fields() {
++        let mut req=proto::AddTrackRequest::default();
++        declare_audio_channels(&mut req,2);
++        assert!(req.stereo);assert!(req.audio_features.contains(&(proto::AudioTrackFeature::TfStereo as i32)));
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;

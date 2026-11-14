@@ -1,0 +1,25 @@
+# PREPARATION ONLY. Never install over the existing production service.
+[Unit]
+Description=La Taverne native isolated Rust API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=taverne-native
+Group=taverne-native
+WorkingDirectory=/opt/la-taverne-native
+EnvironmentFile=/etc/la-taverne-native/api.env
+ExecStart=/opt/la-taverne-native/taverne-api
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/la-taverne-native
+MemoryMax=512M
+TasksMax=128
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

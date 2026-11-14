@@ -1,0 +1,19 @@
+[package]
+name = "taverne-relay-local"
+version = "0.2.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "taverne-relay-local"
+path = "../../src/bin/taverne-server.rs"
+
+[dependencies]
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg"] }

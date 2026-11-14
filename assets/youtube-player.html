@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>YouTube · La Taverne</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1b1e;color:#e9e7dc;font:16px 'Segoe UI',sans-serif;padding:18px}
+h1{margin:0;color:#edbd77;font:24px Georgia,serif}header{margin-bottom:14px}p{line-height:1.5;margin:8px 0}
+#player{width:100%;aspect-ratio:16/9;min-height:270px;border:0}#status{color:#edbd77;min-height:24px}small{color:#9bb2ae}
+button{padding:9px 14px;background:#263b3e;border:1px solid #9b7b42;color:#fff;border-radius:6px;cursor:pointer}
+</style>
+<header><h1>YouTube · La Taverne</h1><p id="role">Le lecteur officiel YouTube du salon.</p></header>
+<div id="player"></div>
+<p id="status">Chargement de YouTube…</p>
+<button id="resume" hidden>Activer la lecture sur cet ordinateur</button>
+<p><small>Chaque participant lit la vidéo sur son ordinateur. Les publicités et les restrictions YouTube restent applicables. Fermer ou réduire cette fenêtre met votre lecture en pause.</small></p>
+<script>
+'use strict';
+let player, apiReady=false, ready=false, command=null, loaded='', prior=null, hidden=false, failed=false;
+const status=document.getElementById('status'), resume=document.getElementById('resume');
+function report(value){if(window.ipc)window.ipc.postMessage(JSON.stringify({...value,id:loaded}));}
+const errors={2:'Lien YouTube invalide.',5:'YouTube ne peut pas lire cette vidéo sur cet ordinateur.',100:'Cette vidéo a été supprimée ou rendue privée.',101:'L’auteur interdit la lecture intégrée. Choisissez un autre titre.',150:'L’auteur interdit la lecture intégrée. Choisissez un autre titre.',153:'YouTube ne reconnaît pas l’origine du lecteur. Mettez La Taverne à jour.'};
+window.applyTaverne=function(next){
+ if(!next||! /^[A-Za-z0-9_-]{11}$/.test(next.id)||!Number.isFinite(next.position))return;
+ command=next; if(!ready){createPlayer();return;}
+ document.getElementById('role').textContent=next.host?'Vous gérez le morceau du salon. Les compagnons suivent vos commandes.':'Vous suivez le morceau du salon. Votre volume reste personnel.';
+ if(loaded!==next.id){loaded=next.id;failed=false;prior=null;resume.hidden=true;
+   player.cueVideoById({videoId:loaded,startSeconds:Math.max(0,next.position)});
+ }
+ if(!prior||prior.volume!==next.volume){player.setVolume(Math.max(0,Math.min(100,next.volume)));if(next.volume>0)player.unMute();else player.mute();}
+ if(!hidden&&!failed){
+  if(!prior||next.paused!==prior.paused){if(next.paused)player.pauseVideo();else player.playVideo();}
+  if(!next.host&&!next.paused&&player.getPlayerState()===1&&Math.abs(player.getCurrentTime()-next.position)>3)player.seekTo(next.position,true);
+ }
+ prior={...next};
+};
+window.taverneVisibility=function(value){hidden=!value;if(hidden&&ready){player.pauseVideo();}else if(ready){resume.hidden=false;status.textContent='Cliquez pour reprendre la lecture.';}};
+resume.onclick=()=>{hidden=false;failed=false;resume.hidden=true;if(command&&!command.host)player.seekTo(command.position,true);player.playVideo();};
+window.onYouTubeIframeAPIReady=()=>{apiReady=true;createPlayer();};
+function createPlayer(){
+ if(!apiReady||!command||player)return;
+ loaded=command.id;
+ player=new YT.Player('player',{height:'360',width:'640',videoId:loaded,playerVars:{playsinline:1,origin:location.origin,start:Math.floor(command.position)},events:{
+  onReady:()=>{ready=true;status.textContent='Prêt à écouter le salon.';if(command)window.applyTaverne(command);},
+  onAutoplayBlocked:()=>{resume.hidden=false;status.textContent='YouTube demande un clic pour démarrer sur cet ordinateur.';report({kind:'blocked'});},
+  onError:e=>{failed=true;status.textContent=errors[e.data]||'Lecture YouTube indisponible. Réessayez ou choisissez un autre titre.';report({kind:'error',code:e.data});},
+  onStateChange:e=>{
+   if(e.data===1){resume.hidden=true;status.textContent='En lecture sur YouTube';}
+   if(e.data===2)status.textContent='En pause';
+   if(e.data===3)status.textContent='YouTube prépare la vidéo…';
+   if(e.data===0)report({kind:'ended',position:player.getCurrentTime()});
+   if(e.data===1||e.data===2)report({kind:'state',paused:e.data===2,position:player.getCurrentTime()});
+  }
+ }});
+};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)window.taverneVisibility(false);});
+setInterval(()=>{if(ready&&loaded&&!failed)report({kind:'position',position:player.getCurrentTime(),duration:player.getDuration()});},1000);
+const api=document.createElement('script');api.src='https://www.youtube.com/iframe_api';api.onerror=()=>{status.textContent='Impossible de joindre YouTube. Vérifiez votre connexion.';report({kind:'error',code:0});};document.head.appendChild(api);
+report({kind:'bridge_ready'});
+</script></html>

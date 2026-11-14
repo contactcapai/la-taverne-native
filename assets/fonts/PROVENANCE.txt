@@ -1,0 +1,10 @@
+Typography - 2026-11-11
+Cinzel: fantasy titles, window headings and application name.
+Lato Regular: body text, chat, settings and buttons.
+Both fonts are embedded in the native executable. Default egui fallback fonts remain available for other characters.
+
+Official source files:
+https://raw.githubusercontent.com/google/fonts/main/ofl/cinzel/Cinzel%5Bwght%5D.ttf
+https://raw.githubusercontent.com/google/fonts/main/ofl/lato/Lato-Regular.ttf
+Licenses: docs/licenses/fonts/cinzel/OFL.txt and docs/licenses/fonts/lato/OFL.txt.
+These fonts are added after the original November 8 dependency inventory.

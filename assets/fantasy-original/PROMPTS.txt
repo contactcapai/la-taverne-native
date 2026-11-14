@@ -1,0 +1,47 @@
+Illustrations originales — La Taverne — 2026-11-11
+Génération : outil image_gen intégré. Six générations distinctes, sans image de référence, fond opaque, sans texte ni logo. Les PNG originaux sont conservés ici ; le client les intègre et réduit les textures en mémoire (128 px pour les icônes, 1280 px pour les décors). Les anciens assets sont conservés.
+
+Prompts de génération :
+
+tavern.png
+Use case: stylized-concept. Asset type: original wide panoramic background for a native fantasy tavern voice-chat application. Create a richly hand-painted high-fantasy tavern interior in the visual spirit of World of Warcraft: chunky exaggerated carved oak beams, hammered bronze, stone fireplace, amber hearth light, subtle teal shadows, charming handcrafted game environment. No characters, no logos, no lettering, no UI. Composition: panoramic 3:1 landscape, fireplace and welcoming wooden bar dominate the right half; left half quieter and darker for application text overlay. Large readable shapes, painterly texture, warm inviting cozy atmosphere. Original location, polished game concept illustration, avoid photographic realism.
+
+dungeon.png
+Use case: stylized-concept. Original panoramic 3:1 fantasy dungeon environment background for companion voice-chat app, painterly World of Warcraft-inspired chunky stylized game art. Ancient massive carved stone gateway and luminous turquoise magical portal on right half, amber braziers, worn bronze trim, mysterious blue mist and stone stairway. Left half dark quiet stone hall with negative space for readable application title. Inviting adventurous mood rather than horror, rich hand-painted surfaces and readable silhouettes, no people, no logos, no text, no UI. Cohesive palette with warm amber tavern art: dark teal shadows, bronze, touches of glowing cyan.
+
+voice.png
+Use case: stylized-concept. One square fantasy game UI button icon: enchanted bronze speaking horn with subtle cyan sound wisps, mounted on a dark carved oak square tile with rounded beveled bronze border. World of Warcraft-inspired hand-painted chunky fantasy inventory icon aesthetic, original design. Amber edge lighting, deep teal shadows, centered single large readable silhouette, designed to remain clear at 40 pixels. Fill canvas with tile. No text, no letters, no logo, no extra objects, no surrounding interface.
+
+ambience.png
+Use case: stylized-concept. One square original fantasy game UI icon: a hanging bronze tavern lantern with warm amber flame, simple large silhouette, mounted on dark carved oak square tile with rounded beveled bronze frame. World of Warcraft-inspired hand-painted chunky fantasy inventory art. Deep teal shadows, warm golden rim lighting, large readable object for a 40 pixel ambience button. Full canvas tile, no text, no logos, no letters, no surrounding UI.
+
+profile.png
+Use case: stylized-concept. One square original fantasy game UI icon for personal profile: bronze oval cameo medallion with a simple embossed adventurer head and shoulders silhouette in golden metal, on dark carved oak tile with rounded beveled bronze border. World of Warcraft-inspired hand-painted chunky fantasy inventory art. Warm amber rim light, deep teal shadows, single bold readable silhouette at 40 pixels. No actual portrait facial details, no text, no lettering, no logos, no surrounding UI. Fill canvas with the square tile.
+
+character.png
+Use case: stylized-concept. One square original fantasy game UI inventory icon for character equipment: a stout polished steel shield edged in bronze with a small glowing turquoise gemstone, a single sword behind it, on dark carved oak square tile with rounded beveled bronze frame. World of Warcraft-inspired hand-painted chunky high-fantasy game aesthetic. Warm amber rim lighting, deep teal shadows, large simple readable silhouette at 40 pixels. No faction logo, no text, no letters, no surrounding UI. Fill canvas with tile.
+
+Extension barre supérieure — quatre générations distinctes avec image_gen intégré, 2026-11-11.
+
+jukebox.png
+Use case: stylized-concept. One square original fantasy game UI inventory icon for Jukebox: a single chunky enchanted golden lute with subtle turquoise musical wisps, mounted on dark carved oak tile with rounded beveled hammered bronze frame. World of Warcraft-inspired hand-painted high fantasy aesthetic, warm amber rim lighting, deep teal shadows, bold readable silhouette at 38 pixels. Match a set of bronze framed lantern, horn and shield icons. Fill canvas with tile. No words, no letters, no logo, no surrounding interface.
+
+craft.png
+Use case: stylized-concept. One square original fantasy game UI inventory icon for Artisans: a stout steel anvil and bronze forging hammer, small amber sparks, mounted on dark carved oak square tile with rounded beveled hammered bronze frame. World of Warcraft-inspired hand-painted chunky high fantasy aesthetic. Warm amber rim lighting, deep teal shadows, simple large readable silhouette at 38 pixels. Match bronze framed lantern, shield and lute icons. Fill canvas with tile. No text, no lettering, no logo, no surrounding interface.
+
+companions.png
+Use case: stylized-concept. One square original fantasy game UI icon for Compagnons: two stout bronze tavern tankards clinking together in friendship, restrained cream foam, mounted on dark carved oak tile with rounded beveled hammered bronze border. World of Warcraft-inspired hand-painted chunky fantasy inventory art. Warm amber light, deep teal shadows, simple bold readable silhouette at 38 pixels. Match a set of lantern, shield, lute and anvil icons. Full canvas tile, no text, no letters, no logos, no surrounding interface.
+
+connection.png
+Use case: stylized-concept. One square original fantasy game UI icon for settings: one chunky bronze cogwheel with a luminous turquoise gem at its center, mounted on dark carved oak square tile with rounded beveled hammered bronze frame. World of Warcraft-inspired hand-painted fantasy inventory art, warm amber rim lighting, deep teal shadows, single large readable silhouette at 38 pixels. Match bronze framed lantern, lute, anvil and tankard icons. Full canvas tile, no text, no lettering, no logos, no surrounding interface.
+
+Footer buttons - image_gen built-in, three original assets, 2026-11-11.
+
+microphone.png
+One original square fantasy game UI icon for microphone toggle: a stout enchanted bronze speaking horn with bright turquoise sound wisps. Mounted on dark carved oak square tile with rounded beveled hammered bronze border. Hand-painted chunky World of Warcraft-inspired high fantasy inventory art, warm amber rim lighting, deep teal shadows. Bold simple readable silhouette at 36 pixels. Cohesive with bronze framed lute, lantern, tankards and gear icons. No text, no logo, no UI, no crossed-out mark; toggle state will be drawn by the app. Fill canvas.
+
+listening.png
+One original square fantasy game UI icon for listening toggle: a pair of magical bronze and leather headphones with turquoise glowing ear crystals, medieval gnomish craftsmanship. Mounted on dark carved oak tile with rounded beveled hammered bronze frame. Hand-painted chunky World of Warcraft-inspired high fantasy inventory art, amber rim light and deep teal shadows. Simple readable silhouette at 36 pixels. Cohesive with bronze framed lute, horn and lantern icons. No text, no logo, no UI, no crossed-out mark. Fill square canvas with tile.
+
+room-entry.png
+One original square fantasy game UI icon for entering a tavern room: stout arched carved oak door standing slightly open, warm golden hearth light pouring through, bronze hinges and stone arch. Mounted on dark carved oak square tile with rounded beveled hammered bronze border. Hand-painted chunky World of Warcraft-inspired fantasy inventory art. Amber rim light, deep teal shadows, bold readable silhouette at 36 pixels. Match bronze framed horn, headphones, lute and lantern icons. No text, no logo, no surrounding interface. Fill square canvas.

@@ -1,0 +1,11 @@
+# Required by the official LiveKit Rust SDK on MSVC. Keep every native library
+# on the same static CRT ABI as the distributed WebRTC library.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[build]
+# Native WebRTC C++ translation units are memory-hungry on 16 GiB machines.
+jobs = 2

@@ -1,0 +1,17 @@
+{
+  "date": "2026-11-13",
+  "target": "x86_64-pc-windows-msvc",
+  "cargoLockSha256": "151d26c2d282b37939613d365cf825a260f520de16651c687a5a371b995cee5e",
+  "packageCount": 419,
+  "nonDevPackageCount": 393,
+  "includesBuildAndTestDependencies": true,
+  "localSdk": {
+    "name": "livekit",
+    "version": "0.10.1",
+    "path": "vendor/livekit",
+    "modified": true,
+    "patch": "livekit/taverne-stereo.patch",
+    "patchSha256": "1faa8a412ac4ccc6e4032968b5b0f1e97584193e02338eaec096118967c50f19",
+    "modifiedSourceSha256": "0fa608bc1550daba70ca1935f3d847a78423a37d60c4ffb441cdb3bfa24beea0"
+  }
+}

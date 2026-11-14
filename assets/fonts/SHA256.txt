@@ -1,0 +1,9 @@
+
+Algorithm : SHA256
+Hash      : F4D83D34D1F6C741193E4ACF4B3DFF9531E5A67B6AA65228D00A7DB72A4E0F34
+Path      : E:\gpt work\01-Projets\PERSO-Tchat-Vocal-WOW\rust-native\assets\fonts\Cinzel.ttf
+
+Algorithm : SHA256
+Hash      : D636E4683231F931EDA222D588E944D082BFD3BDBA02F928BEE461C0F185B251
+Path      : E:\gpt work\01-Projets\PERSO-Tchat-Vocal-WOW\rust-native\assets\fonts\Lato-Regular.ttf
+

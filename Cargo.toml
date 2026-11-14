@@ -1,0 +1,56 @@
+[package]
+name = "la-taverne-native"
+version = "0.5.0"
+edition = "2021"
+default-run = "la-taverne-native"
+
+[workspace]
+
+[build-dependencies]
+embed-resource = "=3.0.12"
+
+[dependencies]
+arboard = "=3.7.0"
+eframe = { version = "=0.33.3", default-features = false, features = ["glow", "default_fonts"] }
+cpal = "=0.15.3"
+rodio = "=0.20.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+sha2 = "0.10"
+semver = "1"
+getrandom = "0.2"
+scraper = "0.24"
+rfd = { version = "0.15", default-features = false }
+nnnoiseless = { version = "0.5.2", default-features = false }
+signalsmith-stretch = { path = "vendor/signalsmith-stretch" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+
+livekit = { path = "vendor/livekit", version = "=0.10.1", default-features = false, features = ["native", "rustls-tls-native-roots"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros", "net", "process", "fs", "io-util", "signal"] }
+futures-util = "0.3"
+ed25519-dalek = "2"
+base64 = "0.22"
+flate2 = "=1.1.11"
+
+axum = "0.8"
+livekit-api = { version = "=0.10.1", default-features = false, features = ["services", "access-token", "rustls-tls-native-roots"] }
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+
+
+
+
+
+
+
+
+
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+

@@ -1,0 +1,151 @@
+# Compilation Windows de La Taverne, avec signature Authenticode via
+# SignPath Foundation lorsque l'organisation est configurée.
+#
+# Ordre imposé : l'assistant de mise à jour est signé AVANT d'être embarqué
+# dans le client (le client le restaure à partir de ses propres octets).
+#
+# Le manifeste de mise à jour (Ed25519) n'est PAS produit ici : la clé privée
+# reste sur le poste de publication (voir docs/NATIVE-RELEASE.md).
+name: Build Windows
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  RUST_TOOLCHAIN: 1.99.1
+  TAVERNE_SERVER_URL: https://taverne-native.esportdessacres.fr
+  TAVERNE_UPDATE_URL: https://taverne-native.esportdessacres.fr/updates/native.json
+  # SignPath n'est appelé que si ces variables de dépôt existent.
+  SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain Rust
+        run: |
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal
+          rustup default $env:RUST_TOOLCHAIN
+          cargo --version
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Outils du Jukebox (sources officielles, empreintes vérifiées)
+        run: ./scripts/Fetch-MusicTools.ps1
+
+      - name: Variables de compilation
+        run: |
+          $key = (Get-Content -LiteralPath distribution-native/public-key.txt -Raw).Trim()
+          if ([Convert]::FromBase64String($key).Length -ne 32) { throw 'Clé publique invalide.' }
+          "TAVERNE_NATIVE_DEFAULT_SERVER=$env:TAVERNE_SERVER_URL" >> $env:GITHUB_ENV
+          "TAVERNE_NATIVE_UPDATE_URL=$env:TAVERNE_UPDATE_URL" >> $env:GITHUB_ENV
+          "TAVERNE_NATIVE_UPDATE_PUBLIC_KEY=$key" >> $env:GITHUB_ENV
+
+      # --- Étape 1 : assistant de mise à jour -------------------------------
+      - name: Compiler l'assistant de mise à jour
+        run: cargo build --release --locked --bin taverne-update-helper --bin taverne-release
+
+      - name: Préparer l'assistant à signer
+        run: |
+          New-Item -ItemType Directory -Force unsigned-helper | Out-Null
+          Copy-Item target/release/taverne-update-helper.exe unsigned-helper/
+
+      - name: Publier l'assistant non signé
+        id: helper-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: helper-unsigned
+          path: unsigned-helper/
+
+      - name: Signer l'assistant (SignPath)
+        if: env.SIGNPATH_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: helper
+          github-artifact-id: ${{ steps.helper-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-helper
+
+      - name: Embarquer l'assistant dans le client
+        run: |
+          $source = if ($env:SIGNPATH_ENABLED -eq 'true') { 'signed-helper/taverne-update-helper.exe' } else { 'unsigned-helper/taverne-update-helper.exe' }
+          Copy-Item $source assets/update-helper/taverne-update-helper.exe -Force
+          Copy-Item $source target/release/taverne-update-helper.exe -Force
+
+      # --- Étape 2 : client et réparateur ------------------------------------
+      - name: Compiler le client et le réparateur
+        run: cargo build --release --locked --bin la-taverne-native --bin reparer-maj-taverne
+
+      - name: Préparer le client à signer
+        run: |
+          New-Item -ItemType Directory -Force unsigned-client | Out-Null
+          Copy-Item target/release/la-taverne-native.exe, target/release/reparer-maj-taverne.exe unsigned-client/
+
+      - name: Publier le client non signé
+        id: client-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-unsigned
+          path: unsigned-client/
+
+      - name: Signer le client (SignPath)
+        if: env.SIGNPATH_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: client
+          github-artifact-id: ${{ steps.client-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed-client
+
+      - name: Remettre les exécutables signés
+        if: env.SIGNPATH_ENABLED == 'true'
+        run: Copy-Item signed-client/*.exe target/release/ -Force
+
+      # --- Étape 3 : paquet ----------------------------------------------------
+      - name: Emballer
+        run: ./Construire.ps1 -PackageOnly
+
+      - name: Empreintes
+        run: |
+          Get-ChildItem dist/*.zip, dist/La-Taverne-Native-*/*.exe, target/release/reparer-maj-taverne.exe |
+            ForEach-Object { '{0}  {1}  {2} o' -f (Get-FileHash $_ -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name, $_.Length } |
+            Tee-Object -FilePath dist/SHA256SUMS.txt
+          Get-ChildItem dist/La-Taverne-Native-*/*.exe | ForEach-Object { $s = Get-AuthenticodeSignature $_; '{0} : {1} {2}' -f $_.Name, $s.Status, $s.SignerCertificate.Subject }
+
+      - name: Paquet final
+        uses: actions/upload-artifact@v4
+        with:
+          name: la-taverne-windows-x64
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+            dist/La-Taverne-Native-*/la-taverne-native.exe
+            target/release/reparer-maj-taverne.exe
+          if-no-files-found: error

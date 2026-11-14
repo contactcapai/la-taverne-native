@@ -1,0 +1,14 @@
+# Future SECOND media instance only. Replace key and secret before use.
+# All local test listener addresses are restricted to this computer.
+port: 17880
+bind_addresses:
+  - 127.0.0.1
+rtc:
+  tcp_port: 17881
+  udp_port: 17882
+  use_external_ip: false
+  node_ip: 127.0.0.1
+keys:
+  REPLACE_NATIVE_API_KEY: REPLACE_WITH_RANDOM_SECRET_AT_LEAST_32_CHARS
+logging:
+  level: warn

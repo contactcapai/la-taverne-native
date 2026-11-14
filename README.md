@@ -1,0 +1,105 @@
+# La Taverne native
+
+Chat vocal privé pour une petite bande de joueurs (5 à 10) de WoW Forever, écrit
+en Rust : interface egui, voix WebRTC/Opus via LiveKit, effets de voix par race,
+jukebox partagé, fiches de personnages et atelier d'artisanat. Projet personnel
+d'exploration de Rust, sous licence [MIT](LICENSE). Non affilié à Blizzard
+Entertainment.
+
+**Compiler** : `./scripts/Fetch-MusicTools.ps1` (outils tiers du jukebox,
+empreintes vérifiées), puis `./Construire.ps1`. Les binaires publiés sont
+compilés par [GitHub Actions](.github/workflows/build-windows.yml) ; voir
+[CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
+
+## Version 0.5.0 — Atelier et hôtel des ventes
+
+L’Atelier occupe désormais l’espace principal, avec navigation latérale, catalogue
+virtualisé, fiche de recette, courses regroupées, favoris et graphiques AH.
+Les commandes vocales restent accessibles. Les relevés réels alimentent un
+historique local ; le fournisseur web garde son marché et son cache séparés.
+Voir [docs/ATELIER-AH-0.5.0.md](docs/ATELIER-AH-0.5.0.md) pour l’utilisation,
+les sources, les limites et l’état de validation de la connexion web.
+
+## Version 0.4.1 - Réparation des mises à jour
+
+L'assistant est embarqué dans le client et restauré automatiquement avant une
+installation s'il manque ou diffère de la copie embarquée. Le téléchargement
+reste celui du canal signé existant. Le client peut donc être déplacé seul sans
+perdre cette capacité de réparation.
+
+Pour les anciennes installations déjà bloquées, `reparer-maj-taverne.exe` retrouve
+La Taverne ouverte (ou demande de sélectionner son exécutable), puis remet
+l'assistant à sa place après confirmation. Retourner ensuite dans La Taverne et
+cliquer **Installer et redémarrer**. Le réparateur ne remplace pas le client, ne
+ferme aucun programme et ne modifie pas le profil. Il doit être publié sur le VPS
+pour être proposé aux amis ; sa présence locale ne constitue pas une publication.
+
+Préparation : `Construire.ps1` compile d'abord l'assistant, puis l'embarque dans
+le client et le réparateur. Les fichiers 0.4.0 restent conservés.
+
+## Version 0.4.0 — Atelier et vocal (13 novembre 2026)
+
+L’Atelier réunit recettes, stocks des sacs, courses et prix AH observés. Le vocal ajoute un limiteur d’écoute, la baisse douce du jukebox, le mode maintenir pour parler et des réglages de micro mémorisables. Détails : [docs/ATELIER-ET-VOCAL-0.4.0.md](docs/ATELIER-ET-VOCAL-0.4.0.md).
+
+Le paquet actuel est `dist/La-Taverne-Native-0.4.0-windows-x64.zip`. Décompresser, lancer `Demarrer.cmd`, puis installer l’addon inclus depuis **Mes personnages** en ayant fermé WoW. Garder `taverne-update-helper.exe` à côté du client. Le paquet de production est configuré pour le serveur natif et le canal de mises à jour signé existants ; il conserve les préférences 0.3.x. Il est préparé localement, sans publication automatique.
+
+Les notes de prototypes et versions précédentes ci-dessous sont conservées pour l’historique.
+
+L'interface des relevés dispose maintenant d'une connexion par dossier de jeu,
+de cartes de personnages et d'onglets Équipement, Sacs et Métiers.
+Version d'essai : `dist/La-Taverne-Addon-Confort/Demarrer-Prototype.cmd`.
+Voir [docs/ADDON-CONFORT.md](docs/ADDON-CONFORT.md). Le même profil de test est conservé.
+
+## Prototype addon La Taverne (12 novembre 2026)
+
+La fenêtre **Mon personnage** contient maintenant **Relevés WoW** : import local
+des sauvegardes de notre addon, équipement, métiers, sacs et date de capture.
+Le dossier installable est `addon/LaTaverne`. Les données de sacs restent locales.
+Installation, fonctionnement et limites : [docs/ADDON-PROTOTYPE.md](docs/ADDON-PROTOTYPE.md).
+Ce prototype n'est pas une mise à jour publiée ; la compatibilité en jeu reste à valider.
+
+La **0.2.9** ajoute un volume musique plus progressif, affiché en pourcentage, et un niveau par défaut plus doux. Les niveaux déjà enregistrés gardent la même intensité. Voir `docs/VOLUME-MUSIQUE-0.2.9.md`.
+
+Client Windows indépendant, écrit en Rust avec egui, CPAL et Rodio. Depuis la **0.2.8**, le Jukebox reprend la diffusion audio de l’ancien client : préparation YouTube sur le PC lecteur, puis piste musicale stéréo envoyée au salon. Aucune fenêtre YouTube n’est ouverte chez les participants. Les outils locaux sont inclus dans l’exécutable et préparés automatiquement à la première recherche ou lecture. Voir `docs/JUKEBOX-AUDIO-0.2.8.md`. Les descriptions ci-dessous du fournisseur PCM sur le VPS et le document `docs/YOUTUBE-0.2.6.md` sont historiques ; ils ne décrivent plus le chemin YouTube de la 0.2.8.
+
+## Lancer
+
+Le dossier `dist/La-Taverne-Native` contient la distribution portable : ouvrir `Demarrer.cmd` ou `la-taverne-native.exe`. Les illustrations, miniatures prédéfinies et sons sont intégrés à l’exécutable : aucun dossier d’assets ni ancien client n’est nécessaire à leur lecture. Conserver `taverne-update-helper.exe` à côté du client pour les futures mises à jour. Le client requiert Windows x64, une sortie audio et un pilote graphique compatible OpenGL. Un casque est conseillé pour le retour de voix.
+
+Pour construire : `./Construire.ps1` (option `-Offline` une fois les dépendances téléchargées). Pour développer : `cargo run --bin la-taverne-native`. Tous les chemins de compilation partent de ce dossier, projet Cargo autonome.
+
+Pour préparer ultérieurement une distribution avec le serveur déjà renseigné : `./Construire.ps1 -ServerUrl https://votre-serveur`. Les options facultatives `-UpdateUrl` et `-UpdatePublicKeyFile` incorporent ensemble l’adresse du manifeste et sa clé publique native. La génération du manifeste signé est décrite dans `docs/NATIVE-RELEASE.md`. Le paquet fourni pour les essais locaux ne contient aucune clé privée ni adresse de production.
+
+## Essai local
+
+Les réglages ouvrent par défaut le relais de diagnostic `tcp://127.0.0.1:8790`. Ce transport de test reste réservé à ce PC. Lancer `taverne-server.exe` avec la variable privée `TAVERNE_GROUP_CODE`, puis saisir le même code dans les deux clients. Le vrai transport vocal est WebRTC/Opus via le SDK Rust LiveKit : voir `server/README.md` pour l’API Rust et le média local isolé. Aucun code de groupe n’est livré dans le paquet.
+
+La fenêtre Ma voix permet de choisir micro et sortie, de comparer les trois modes et de tester le retour au casque sans serveur. « Arrêter et libérer l’audio » ferme les flux audio. Depuis la 0.2.7, Ctrl+Maj+M coupe/réactive le micro même depuis un jeu ou avec La Taverne réduite. La combinaison se modifie dans Ma voix → Raccourci du microphone → Appliquer le raccourci. Ctrl+Maj+D reste un raccourci local pour couper/réactiver l’écoute. Voir `docs/RACCOURCI-MICRO-0.2.7.md`.
+
+Les réglages, fiches, rerolls, carnet, historique et caches sont conservés dans `%LOCALAPPDATA%/LaTaverneNative/client.json`. La variable `TAVERNE_NATIVE_DATA` permet un dossier séparé pour les tests. Le code de groupe est enregistré uniquement sur demande dans une entrée distincte du coffre Windows. Les anciens réglages et secrets du client historique ne sont pas importés.
+
+## Fonctionnement et dépendances
+
+La voix est traitée sur le PC par RNNoise (port Rust nnnoiseless), détection de parole et Signalsmith natif (bibliothèque C++ enveloppée par Rust). Les neuf races utilisent les paramètres historiques. WebRTC et Opus incluent libwebrtc C++ ; le serveur média LiveKit est un logiciel tiers en Go. Le SDK Rust LiveKit 0.10.1 est une copie locale modifiée : la publication stéréo annonce correctement ses deux canaux et TF_STEREO, comme documenté dans `vendor/livekit/PROVENANCE-TAVERNE.md`. « Client Rust natif » ne signifie pas que chaque bibliothèque tierce est réécrite en Rust.
+
+Le jukebox décode les fichiers WAV/MP3/OGG/FLAC, puis diffuse le son du PC lecteur. Les fichiers locaux et YouTube sont lus progressivement ; les titres longs restent proposés, y compris lorsque leurs métadonnées annoncent plusieurs heures. Le serveur limite chaque démarrage YouTube à une heure, comme l’ancien extracteur. Le plafond de 128 Mio ne concerne que l’option de fichier HTTPS direct chargée en mémoire ; il ne s’applique pas au flux YouTube ni au fichier local.
+
+La recherche et la résolution YouTube utilisent l’API Rust du serveur isolé ; le flux retourné est du PCM stéréo 48 kHz. Les outils tiers d’extraction et de conversion restent exclusivement sur le serveur. Aucun JavaScript ni exécutable d’extraction n’est livré avec le client. La disponibilité d’un titre dépend du fournisseur vidéo ; l’annulation et les erreurs interrompent le traitement et libèrent les processus.
+
+Les données de personnages proviennent de l’API Blizzard Forever via le serveur Rust ; les identifiants Blizzard restent sur ce serveur. Sans configuration Blizzard, le vocal et les fonctions locales continuent à fonctionner. Les objets peuvent afficher un aperçu natif au survol ou au focus clavier : le client lit le JSON public Wowhead Forever en français et transforme son texte HTML en lignes natives, sans charger de script ni de fenêtre web. En cas d’indisponibilité, les informations déjà connues et le lien Wowhead restent utilisables. Le lien ouvre le navigateur habituel.
+
+Les mises à jour disposent d’un format de manifeste natif signé Ed25519 distinct de Tauri. Sans adresse de distribution et clé publique configurées, aucune mise à jour n’est téléchargée. Après vérification de la signature et de l’empreinte, **Installer et redémarrer** ferme le client pour libérer l’audio. L’assistant Rust adjacent attend sa fermeture, revérifie le fichier, conserve une copie `.previous`, remplace le client puis le relance ; un refus de lancement déclenche une restauration. Sans assistant, le fichier téléchargé reste utilisable pour un remplacement manuel après fermeture. La publication, le canal de distribution et la signature Windows du paquet restent à préparer séparément. Les tests de remplacement utilisent des fichiers synthétiques, sans installer cette refonte à la place du client actuel.
+
+Les routes du fournisseur musical, les variables privées du serveur personnages et le format exact de manifeste sont décrits dans `docs/PARITY.md`. YouTube peut nécessiter yt-dlp, FFmpeg et Node sur le **serveur uniquement** ; ces outils tiers ne sont pas livrés avec le client. Les dépendances `js-sys`/`web-sys` présentes dans le verrou Cargo concernent les cibles navigateur de bibliothèques multiplateformes ; elles ne constituent pas un moteur JavaScript Windows embarqué.
+
+## Validation
+
+La passe release conserve **127 exécutions de tests réussies, sans échec** dans `server/runtime/final-validation-network.log` ; certains tests de modèles sont partagés entre exécutables. Un essai distinct avec deux clients natifs et le vrai LiveKit local a transmis chat, état d’hôte, voix synthétique à 440 Hz et musique stéréo gauche 220 Hz/droite 660 Hz. Le contrôle public Wowhead a aussi réussi. Le coffre Windows a refusé l’écriture de son entrée de test dans la session d’exécution : la mémorisation du code reste à contrôler depuis la session utilisateur. La compilation finale est journalisée dans `server/runtime/final-client-build.log`.
+
+La capture CPAL a été ouverte puis libérée pendant deux secondes, avec un RMS observé à zéro ; une sortie seule sans microphone a aussi fonctionné deux secondes sans erreur. Cela ne valide pas la qualité d’une conversation. Vingt-huit captures OpenGL couvrent quatorze vues en deux tailles, avec des fixtures, sans microphone ni réseau. Le thème sombre forcé possède un test réussi. L’accès au pilotage natif CUA ayant été refusé, ces rendus ne constituent pas un parcours de clics et de clavier complet.
+
+Voir `docs/VALIDATION.md` pour le rapport consolidé, `docs/PARITY.md` pour chaque fonction et sa preuve, et `docs/AUDIO-PARITY.md` pour les moteurs. Restent à essayer : personnage Blizzard réellement autorisé, deux foyers avec NAT/TURN, dix parleurs simultanés, qualité humaine des effets, périphériques et jeu actif, arrivée tardive/départ du lecteur musical, installation sur un autre PC et canal natif publié. Les tests du helper de mise à jour ont uniquement remplacé des fichiers synthétiques.
+
+Sur ce PC, les relevés courts de l’exécutable final donnent 90,66 Mio de mémoire résidente au repos, 110,35 Mio avec un microphone silencieux et l’effet Orc configuré, puis 112,39 Mio avec le flux YouTube actif. CPU de la machine : 0,19 %, 1,54 % et 1,68 % respectivement. Aucun processus enfant du client. Détails, mémoire privée et limites dans `docs/VALIDATION.md`.
+
+Aucun gain de RAM ou de CPU n’est garanti. Les mesures de cette version doivent être comparées à celles du client historique dans les mêmes conditions et avec le même nombre de participants.
