@@ -1,7 +1,8 @@
 # La Taverne 0.6.0 — la mémoire du groupe
 
-Date : 14 novembre 2026. État : **code modifié dans l'arbre de travail, version passée à 0.6.0. Rien n'est
-publié ni commité ; le serveur du groupe n'est pas redéployé.** Les 0.5.3 et 0.5.4, jamais publiées, sont
+Date : 14 novembre 2026. État : **publiée sur le canal de mise à jour et serveur redéployé le 14 novembre
+2026, à la demande de Brice** (voir « Publication et déploiement » plus bas). Les 0.5.3 et 0.5.4, jamais
+publiées séparément, sont
 contenues dans cette version ([NOUVEAUTES-0.5.3.md](NOUVEAUTES-0.5.3.md),
 [NOUVEAUTES-0.5.4.md](NOUVEAUTES-0.5.4.md)). Cadrage : [CADRAGE-0.6.md](CADRAGE-0.6.md).
 
@@ -95,10 +96,42 @@ ouvert ». L'installation elle-même n'a pas été lancée sur ce dossier.
 - Client : projection sans donnée privée ; personnage importé deux fois compté une fois et resté principal
   (défaut trouvé par le test, corrigé) ; recettes du groupe dans le catalogue de l'Atelier.
 
+## Publication et déploiement du 14 novembre 2026
+
+**Client, canal de mise à jour.**
+
+- `la-taverne-native-0.6.0.exe` : 224 223 232 octets, SHA-256 `2ab6393e…2b07d4`. Non signé Authenticode
+  (comme les versions précédentes publiées depuis ce poste).
+- Contrôles avant envoi : clé publique et adresse du canal présentes une fois chacune dans l'EXE ; version
+  0.6.0 dans l'EXE ; archive valide (1 413 fichiers) contenant ce même EXE et l'addon 0.5.3.
+- Envoi sous noms provisoires, empreintes vérifiées sur le serveur, manifeste remplacé en dernier. Manifeste
+  précédent conservé (`backups/native.json.0.5.2`). Les versions antérieures restent en ligne.
+- Vérifié de l'extérieur : le manifeste annonce 0.6.0, sa signature est valide avec la clé publique des
+  clients, l'EXE retéléchargé a la bonne empreinte.
+
+**Serveur.**
+
+- Image `la-taverne-native-api:native-20261114-r1`, construite sur le serveur depuis les sources de ce dépôt
+  (`server/api.rs`, `server/announce.rs`, `src/group.rs`, `src/adventures.rs`, `src/protocol.rs`,
+  `src/bin/taverne-api.rs`). Les 27 tests passent pendant la construction, sous Linux.
+- Avant bascule : sauvegarde `backups/avant-groupe-20261114T164858Z.tgz` (sources, configuration, état) ;
+  essai de la nouvelle image dans un conteneur jetable sans réseau (santé, mauvais code refusé, publication
+  et lecture du groupe, calendrier).
+- Bascule : API recréée, passerelle recréée, bonne santé en quelques secondes. Le serveur média n'a pas été
+  touché ; les quatre places réservées dans le salon ont été conservées.
+- Vérifié de l'extérieur : `/ready` et `/health` à 200 ; `/v1/group` répond 401 à un mauvais code (404
+  auparavant) ; `/v1/calendar` inchangé.
+- Annonces Discord : inactives, aucun webhook n'est renseigné.
+- Retour arrière (dix secondes, sans toucher au vocal) : remettre `RELEASE=native-20261112-r1` dans `.env`,
+  puis recréer `native-api` et `native-gateway`. L'ancienne API ignore le fichier du groupe.
+
+**Non vérifié.** Aucun client réel n'a encore publié de fiche sur le serveur en service, et la mise à jour
+automatique 0.5.2 → 0.6.0 n'a pas été observée sur un poste.
+
 ## Construction du 14 novembre 2026
 
-- `dist/La-Taverne-Native-0.6.0/la-taverne-native.exe`, 224 164 864 octets, SHA-256 `0b7190d3…d0f868`,
-  construit par `Construire.ps1 -Offline` avec le serveur et le canal du groupe. Non signé, non publié.
+- Construction finale : voir la publication ci-dessus. Une construction intermédiaire
+  (`0b7190d3…d0f868`), antérieure au correctif d'installation de l'addon, a servi au mode de capture.
 - Mode de capture (35 vues, dossier de données vide) sur la construction précédant la dernière retouche
   d'étiquette : aucune régression visible, l'Atelier s'affiche normalement. Les recettes d'amis n'y figurent
   pas, le mode de capture restant hors ligne.
