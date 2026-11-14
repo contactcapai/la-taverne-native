@@ -11,6 +11,21 @@ empreintes vérifiées), puis `./Construire.ps1`. Les binaires publiés sont
 compilés par [GitHub Actions](.github/workflows/build-windows.yml) ; voir
 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
 
+## Download / Téléchargement
+
+Windows x64 builds are published on the
+[Releases page](https://github.com/contactcapai/la-taverne-native/releases).
+They are built by GitHub Actions from this repository and signed through
+SignPath: free code signing provided by [SignPath.io](https://about.signpath.io/),
+certificate by [SignPath Foundation](https://signpath.org/). See the
+[code signing policy](CODE_SIGNING_POLICY.md) and its
+[privacy section](CODE_SIGNING_POLICY.md#privacy-policy).
+
+*La Taverne* is a private voice chat for small groups of World of Warcraft
+Forever players, written in Rust: per-race voice effects, shared jukebox,
+character sheets, crafting and auction-house companion. Not affiliated with
+Blizzard Entertainment.
+
 ## Version 0.5.0 — Atelier et hôtel des ventes
 
 L’Atelier occupe désormais l’espace principal, avec navigation latérale, catalogue
