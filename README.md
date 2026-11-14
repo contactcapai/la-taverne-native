@@ -26,6 +26,21 @@ Forever players, written in Rust: per-race voice effects, shared jukebox,
 character sheets, crafting and auction-house companion. Not affiliated with
 Blizzard Entertainment.
 
+## Version 0.5.2 — Noms des objets AHledger
+
+Dans « AHledger · web », les objets inconnus de votre addon reçoivent leur nom
+(en anglais, fourni par AHledger) au fil du défilement de la liste, et deviennent
+alors trouvables par la recherche. Les dates et les graphiques de l’hôtel des
+ventes sont affichés en heure locale.
+Voir [docs/CORRECTIF-AHLEDGER-0.5.2.md](docs/CORRECTIF-AHLEDGER-0.5.2.md).
+
+## Version 0.5.1 — Connexion AHledger
+
+La vue « AHledger · web » de l’Atelier se charge seule, retrouve le marché choisi
+et ne se vide plus après quelques secondes : les prix affichés sont redemandés au
+fournisseur tant que la vue est ouverte. L’historique web couvre sept jours.
+Voir [docs/CORRECTIF-AHLEDGER-0.5.1.md](docs/CORRECTIF-AHLEDGER-0.5.1.md).
+
 ## Version 0.5.0 — Atelier et hôtel des ventes
 
 L’Atelier occupe désormais l’espace principal, avec navigation latérale, catalogue

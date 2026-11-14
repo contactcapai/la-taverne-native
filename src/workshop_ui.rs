@@ -588,7 +588,7 @@ impl Workshop {
             quiet(ui,"Relevez les sacs avec /taverne capture puis /reload. Les stocks restent sur cet ordinateur.");
         });
         ui.separator();
-        self.market_panel.ui(ui, &self.saved.market);
+        self.market_ui(ui);
     }
     pub(super) fn manual_price_window(&mut self, ctx: &egui::Context) {
         if !self.manual_open {

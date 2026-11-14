@@ -22,7 +22,7 @@ struct Plan {
     recipe: Recipe,
     crafts: u32,
 }
-/// Unchanged schema: existing atelier.json files do not need migration.
+/// Additive schema: existing atelier.json files do not need migration.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Saved {
@@ -30,6 +30,9 @@ struct Saved {
     favorites: BTreeSet<String>,
     prices: Vec<Price>,
     market: String,
+    /// Last AHledger market chosen explicitly by the user (an id, never provider prices).
+    web_market: String,
+    web_mode: bool,
 }
 impl Saved {
     fn valid(&self) -> bool {
@@ -37,6 +40,7 @@ impl Saved {
             && self.favorites.len() <= 1000
             && self.prices.len() <= 400
             && self.market.chars().count() <= 330
+            && self.web_market.len() <= 100
             && self
                 .favorites
                 .iter()
@@ -361,11 +365,25 @@ impl Workshop {
             })
             .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).map_err(|e| e.to_string()));
         match result {
-            Ok(saved) if saved.valid() => self.saved = saved,
+            Ok(saved) if saved.valid() => {
+                self.saved = saved;
+                self.market_panel
+                    .restore_web_choice(&self.saved.web_market, self.saved.web_mode);
+            }
             _ => {
                 self.writable = false;
                 self.status="Le panier sauvegardé est illisible. Le fichier est conservé ; vos modifications restent dans cette session.".into();
             }
+        }
+    }
+    /// Draws the market panel and remembers the provider market the user chose there.
+    fn market_ui(&mut self, ui: &mut egui::Ui) {
+        self.market_panel.ui(ui, &self.saved.market);
+        let (market, web_mode) = self.market_panel.web_choice();
+        if market != self.saved.web_market || web_mode != self.saved.web_mode {
+            self.saved.web_market = market.to_owned();
+            self.saved.web_mode = web_mode;
+            self.save();
         }
     }
     fn save(&mut self) {
@@ -521,7 +539,7 @@ impl Workshop {
                         }
                     });
                 });
-                self.market_panel.ui(ui, &self.saved.market);
+                self.market_ui(ui);
             }
             4 => self.favorites_ui(ui),
             5 => self.sources_ui(ui),
@@ -616,6 +634,17 @@ mod tests {
         assert_eq!(restored.plans.len(), 2);
         assert_eq!(restored.favorites.len(), 3);
         assert_ne!(restored.plans[0].key, restored.plans[1].key);
+    }
+    #[test]
+    fn provider_market_choice_is_optional_and_bounded() {
+        let old: Saved = serde_json::from_str(r#"{"market":"Royaume / Horde"}"#).unwrap();
+        assert!(old.valid());
+        assert!(old.web_market.is_empty() && !old.web_mode);
+        let saved = Saved {
+            web_market: "x".repeat(101),
+            ..Default::default()
+        };
+        assert!(!saved.valid());
     }
     #[test]
     fn zero_quantity_plan_is_rejected_without_rewriting_file() {

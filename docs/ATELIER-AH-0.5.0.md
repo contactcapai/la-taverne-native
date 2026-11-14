@@ -38,6 +38,10 @@ des semaines de cours passés.
 
 ## Source web
 
+> Mise à jour 0.5.1 : la durée de cache, l’actualisation automatique et la
+> mémorisation du marché ont changé. Voir
+> [CORRECTIF-AHLEDGER-0.5.1.md](CORRECTIF-AHLEDGER-0.5.1.md).
+
 Le connecteur AHledger utilise les marchés proposés par le fournisseur. Le choix
 du marché est explicite ; aucun rapprochement automatique avec un texte local
 « royaume / faction » n’est effectué. Le client ne transmet pas les sacs ni les

@@ -12,13 +12,21 @@ use market_web::{Cached, History, Market, Payload, Request, SeriesPoint, Table, 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     hash::{Hash, Hasher},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const GOLD: Color32 = look::GOLD;
 const TEAL: Color32 = look::MINT;
 const MUTED: Color32 = look::MUTED;
 const MAX_NAMES: usize = 50_000;
+/// The provider view counts as open while it was drawn this recently.
+const WEB_VISIBLE: Duration = Duration::from_secs(3);
+/// Automatic refreshes pause after this long without any input in the window.
+const WEB_IDLE: Duration = Duration::from_secs(600);
+/// An expired answer stays on screen at most this long while its refresh is pending.
+const WEB_GRACE: Duration = Duration::from_secs(120);
+/// Consecutive failed refreshes after which only a manual request tries again.
+const WEB_MAX_FAILURES: u8 = 2;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub enum MarketView {
@@ -73,6 +81,20 @@ pub struct MarketPanel {
     table: Option<Cached<Table>>,
     history: Option<Cached<History>>,
     in_flight: Option<Request>,
+    /// Latest request waiting for the one in flight; a newer one replaces it.
+    queued: Option<Request>,
+    refresh_failures: u8,
+    /// History already requested automatically for (market, item, days).
+    history_tried: Option<(String, u64, u32)>,
+    /// Provider item names, in memory only, each kept until its cache period ends.
+    web_names: BTreeMap<u64, (String, Instant)>,
+    /// Items whose name was already asked for in this session and market.
+    names_tried: BTreeSet<u64>,
+    /// Unnamed items around the rows drawn in the last frame.
+    wanted_names: Vec<u64>,
+    names_retry_at: Option<Instant>,
+    last_ui: Option<Instant>,
+    last_activity: Instant,
     web_status: String,
     local_status: String,
 }
@@ -115,6 +137,15 @@ impl Default for MarketPanel {
             table: None,
             history: None,
             in_flight: None,
+            queued: None,
+            refresh_failures: 0,
+            history_tried: None,
+            web_names: BTreeMap::new(),
+            names_tried: BTreeSet::new(),
+            wanted_names: vec![],
+            names_retry_at: None,
+            last_ui: None,
+            last_activity: Instant::now(),
             web_status: "Choisissez explicitement un marché AHledger pour consulter ses prix."
                 .into(),
             local_status: String::new(),
@@ -131,7 +162,23 @@ impl MarketPanel {
             self.web = None;
             self.pending.clear();
             self.in_flight = None;
+            self.queued = None;
         }
+    }
+    /// The provider market last chosen by the user and whether the provider view is active.
+    pub fn web_choice(&self) -> (&str, bool) {
+        (&self.selected_web_market, self.web_mode)
+    }
+    /// Restores the user's last explicit choice. Never derived from the local realm or faction.
+    pub fn restore_web_choice(&mut self, market: &str, web_mode: bool) {
+        if market_web::safe_market(market) {
+            self.selected_web_market = market.to_owned();
+        }
+        self.web_mode = web_mode;
+        if web_mode {
+            self.days = 7;
+        }
+        self.rows_dirty = true;
     }
     /// Called only from application shutdown, never while rendering a frame.
     pub fn shutdown(&mut self) -> Result<(), String> {
@@ -265,7 +312,9 @@ impl MarketPanel {
             // A response from an earlier selection cannot replace the current screen.
             let relevant = match &reply.request {
                 Request::Markets => true,
-                Request::Table { market } => market == &self.selected_web_market,
+                Request::Table { market, .. } | Request::Names { market, .. } => {
+                    market == &self.selected_web_market
+                }
                 Request::History { market, item, days } => {
                     market == &self.selected_web_market
                         && Some(*item) == self.selected
@@ -275,51 +324,131 @@ impl MarketPanel {
             if !relevant {
                 continue;
             }
+            let refresh = matches!(reply.request, Request::Markets | Request::Table { .. });
+            if matches!(reply.request, Request::Names { .. }) && reply.result.is_err() {
+                // Names are a comfort: wait a minute before asking again.
+                self.names_retry_at = Some(Instant::now() + Duration::from_secs(60));
+            }
             match reply.result {
                 Ok(cached) if cached.is_valid() => {
-                    self.web_status =
-                        "Données reçues. La date de relevé figure auprès de chaque prix.".into();
-                    match &cached.value {
-                        Payload::Markets(_) => {
-                            self.markets = Some(cached.map(|p| {
-                                if let Payload::Markets(v) = p {
-                                    v
-                                } else {
-                                    unreachable!()
-                                }
-                            }))
-                        }
-                        Payload::Table(_) => {
-                            self.table = Some(cached.map(|p| {
-                                if let Payload::Table(v) = p {
-                                    v
-                                } else {
-                                    unreachable!()
-                                }
-                            }))
-                        }
-                        Payload::History(_) => {
-                            self.history = Some(cached.map(|p| {
-                                if let Payload::History(v) = p {
-                                    v
-                                } else {
-                                    unreachable!()
-                                }
-                            }))
-                        }
+                    self.web_status.clear();
+                    match reply.request {
+                        Request::Markets | Request::Table { .. } => self.refresh_failures = 0,
+                        Request::History { .. } => self.history_tried = None,
+                        Request::Names { .. } => {}
                     }
-                    self.rows_dirty = true;
+                    self.store_reply(cached);
                 }
-                Ok(_) => self.web_status = "Réponse AHledger expirée, supprimée du cache.".into(),
-                Err(error) => self.web_status = error,
+                Ok(_) => {
+                    self.web_status = "Réponse AHledger expirée avant d’être affichée.".into();
+                    self.web_failed(refresh);
+                }
+                Err(error) => {
+                    self.web_status = error;
+                    self.web_failed(refresh);
+                }
             }
         }
+        self.expire_web();
+        self.advance_web();
+    }
+
+    fn web_failed(&mut self, refresh: bool) {
+        if refresh {
+            self.refresh_failures = self.refresh_failures.saturating_add(1);
+            // A request chained behind the failed one must not be retried in a loop.
+            self.queued = None;
+        }
+    }
+
+    fn store_reply(&mut self, cached: Cached<Payload>) {
+        match &cached.value {
+            Payload::TableUnchanged => {
+                let market = &self.selected_web_market;
+                match self.table.as_mut().filter(|t| &t.value.market == market) {
+                    Some(table) => table.renew(&cached),
+                    // The table was dropped meanwhile: ask for the full answer.
+                    None => {
+                        self.queued.get_or_insert(Request::Table {
+                            market: market.clone(),
+                            revalidate: false,
+                        });
+                    }
+                }
+                return;
+            }
+            Payload::Names(names) => {
+                let until = Instant::now() + Duration::from_secs(cached.seconds_left());
+                for row in &mut self.rows {
+                    // A name relayed by the user's own addon stays the displayed one.
+                    if let (Some(name), false) =
+                        (names.get(&row.id), self.names.contains_key(&row.id))
+                    {
+                        row.name = name.clone();
+                        row.search =
+                            format!("{} {}", crate::model::normalize_search(name), row.id);
+                    }
+                }
+                for (id, name) in names {
+                    self.web_names.insert(*id, (name.clone(), until));
+                }
+                self.filter_dirty = true;
+                return;
+            }
+            Payload::Markets(_) => {
+                self.markets = Some(cached.map(|p| {
+                    if let Payload::Markets(v) = p {
+                        v
+                    } else {
+                        unreachable!()
+                    }
+                }))
+            }
+            Payload::Table(_) => {
+                self.table = Some(cached.map(|p| {
+                    if let Payload::Table(v) = p {
+                        v
+                    } else {
+                        unreachable!()
+                    }
+                }))
+            }
+            Payload::History(_) => {
+                self.history = Some(cached.map(|p| {
+                    if let Payload::History(v) = p {
+                        v
+                    } else {
+                        unreachable!()
+                    }
+                }))
+            }
+        }
+        self.rows_dirty = true;
+    }
+
+    /// The provider view is on screen and the window was used recently.
+    fn web_live(&self) -> bool {
+        self.web_mode
+            && self.last_ui.is_some_and(|at| at.elapsed() < WEB_VISIBLE)
+            && self.last_activity.elapsed() < WEB_IDLE
+    }
+
+    /// Provider answers are never kept past their cache period, except on screen for the
+    /// short time their refresh is pending. Nothing is kept once the view is closed.
+    fn expire_web(&mut self) {
+        fn lapsed<T>(cached: &Option<Cached<T>>, keep: bool) -> bool {
+            cached
+                .as_ref()
+                .is_some_and(|c| !c.is_valid() && (!keep || c.expired_for() > WEB_GRACE))
+        }
+        let live = self.web_live();
+        let refreshable = live && self.refresh_failures < WEB_MAX_FAILURES;
         let mut expired = false;
-        if self.markets.as_ref().is_some_and(|v| !v.is_valid()) {
+        if lapsed(&self.markets, refreshable) {
             self.markets = None;
             expired = true;
         }
-        if self.table.as_ref().is_some_and(|v| !v.is_valid()) {
+        if lapsed(&self.table, refreshable) {
             self.table = None;
             expired = true;
             // Derived list rows contain provider prices too; purge them on the background tick.
@@ -328,13 +457,124 @@ impl MarketPanel {
                 self.filtered.clear();
             }
         }
-        if self.history.as_ref().is_some_and(|v| !v.is_valid()) {
+        if lapsed(&self.history, live) {
             self.history = None;
             expired = true;
         }
+        let now = Instant::now();
+        let before = self.web_names.len();
+        let tried = &mut self.names_tried;
+        self.web_names.retain(|id, (_, until)| {
+            let keep = now < *until || (live && now.saturating_duration_since(*until) <= WEB_GRACE);
+            if !keep {
+                tried.remove(id);
+            }
+            keep
+        });
+        if self.web_names.len() != before {
+            self.rows_dirty = true;
+        }
         if expired {
             self.rows_dirty = true;
-            self.web_status = "Le cache AHledger a expiré et a été supprimé. Actualisez pour obtenir de nouveaux relevés.".into();
+            if self.web_status.is_empty() {
+                self.web_status = "Les relevés AHledger ont dépassé leur durée de cache et ont été retirés. Ils se rechargent à l’ouverture de cette vue.".into();
+            }
+        }
+    }
+
+    /// Sends the waiting request, or refreshes what the open provider view shows.
+    fn advance_web(&mut self) {
+        if self.preview || self.in_flight.is_some() {
+            return;
+        }
+        if let Some(request) = self.queued.take() {
+            self.request(request);
+            return;
+        }
+        if !self.web_live() || self.refresh_failures >= WEB_MAX_FAILURES {
+            return;
+        }
+        if !self.markets.as_ref().is_some_and(Cached::is_valid) {
+            self.send(Request::Markets);
+            return;
+        }
+        if !self.market_listed() {
+            if self.web_status.is_empty() {
+                self.web_status = if self.selected_web_market.is_empty() {
+                    "Choisissez un marché AHledger pour consulter ses prix.".into()
+                } else {
+                    "Le marché mémorisé n’est plus proposé par AHledger ; choisissez-en un autre."
+                        .into()
+                };
+            }
+            return;
+        }
+        let market = self.selected_web_market.clone();
+        let shown = self
+            .table
+            .as_ref()
+            .filter(|t| t.value.market == market)
+            .map(Cached::is_valid);
+        if shown != Some(true) {
+            self.send(Request::Table {
+                market,
+                revalidate: shown.is_some(),
+            });
+            return;
+        }
+        if let (MarketView::Prices, Some(item)) = (self.view, self.selected) {
+            let fresh = self.history.as_ref().is_some_and(|h| {
+                h.is_valid()
+                    && h.value.market == market
+                    && h.value.item_id == item
+                    && h.value.days == self.days
+            });
+            let key = (market.clone(), item, self.days);
+            if !fresh && self.history_tried.as_ref() != Some(&key) {
+                self.history_tried = Some(key);
+                self.send(Request::History {
+                    market,
+                    item,
+                    days: self.days,
+                });
+                return;
+            }
+        }
+        let may_ask = self
+            .names_retry_at
+            .map_or(true, |at| Instant::now() >= at);
+        if may_ask && !self.wanted_names.is_empty() {
+            let items = std::mem::take(&mut self.wanted_names);
+            self.names_tried.extend(items.iter().copied());
+            self.send(Request::Names { market, items });
+        }
+    }
+
+    /// Notes which rows near the visible ones still lack a name, for one grouped request.
+    fn want_names(&mut self, visible: std::ops::Range<usize>) {
+        self.wanted_names.clear();
+        let now = Instant::now();
+        let start = visible.start.saturating_sub(20);
+        let end = (visible.end + 60).min(self.filtered.len());
+        for n in start..end {
+            let id = self.rows[self.filtered[n]].id;
+            if self.names.contains_key(&id) {
+                continue;
+            }
+            match self.web_names.get(&id) {
+                Some((_, until)) if now < *until => continue,
+                // Past its cache period: the name may be asked again.
+                Some(_) => {
+                    self.names_tried.remove(&id);
+                }
+                None => {}
+            }
+            if !self.names_tried.contains(&id) {
+                self.wanted_names.push(id);
+                if self.wanted_names.len() == market_web::MAX_NAMES_PER_CALL {
+                    break;
+                }
+            }
         }
     }
 
@@ -426,6 +666,12 @@ impl MarketPanel {
     fn item_name(&self, id: u64) -> String {
         self.names
             .get(&id)
+            .or_else(|| {
+                self.web_names
+                    .get(&id)
+                    .filter(|_| self.web_mode)
+                    .map(|(name, _)| name)
+            })
             .cloned()
             .unwrap_or_else(|| format!("Objet #{id}"))
     }
@@ -452,29 +698,54 @@ impl MarketPanel {
         }
     }
 
+    fn market_listed(&self) -> bool {
+        self.markets
+            .as_ref()
+            .filter(|c| c.is_valid())
+            .is_some_and(|c| c.value.iter().any(|m| m.id == self.selected_web_market))
+    }
+
+    /// A request made by the user: it also resumes automatic refreshes after failures.
+    fn user_request(&mut self, request: Request) {
+        self.refresh_failures = 0;
+        self.history_tried = None;
+        self.names_retry_at = None;
+        self.request(request);
+    }
+
     fn request(&mut self, request: Request) {
         if self.preview {
             self.web_status = "Aperçu : les accès au réseau sont désactivés.".into();
             return;
         }
         if self.in_flight.is_some() {
+            // Served as soon as the current answer arrives; the latest request wins.
+            self.queued = Some(request);
             return;
         }
-        if !matches!(request, Request::Markets) {
-            let listed = self
-                .markets
-                .as_ref()
-                .filter(|c| c.is_valid())
-                .is_some_and(|c| c.value.iter().any(|m| m.id == self.selected_web_market));
-            if !listed {
-                self.web_status = "Rechargez la liste AHledger et choisissez un marché proposé par le fournisseur.".into();
+        if !matches!(request, Request::Markets) && !self.market_listed() {
+            // Prices are only requested for a market present in a current provider list.
+            if self.selected_web_market.is_empty()
+                || self.markets.as_ref().is_some_and(Cached::is_valid)
+            {
+                self.web_status = "Choisissez un marché proposé par AHledger.".into();
                 return;
             }
+            self.queued = Some(request);
+            self.send(Request::Markets);
+            return;
         }
+        self.send(request);
+    }
+
+    fn send(&mut self, request: Request) {
         let worker = self.web.get_or_insert_with(WebWorker::new);
         if worker.request(request.clone()) {
+            // Names load quietly while the list scrolls.
+            if !matches!(request, Request::Names { .. }) {
+                self.web_status = "Chargement AHledger…".into();
+            }
             self.in_flight = Some(request);
-            self.web_status = "Chargement AHledger…".into();
         } else {
             self.web_status = "Le service AHledger est occupé ; réessayez.".into();
         }
@@ -482,14 +753,22 @@ impl MarketPanel {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, local_market: &str) {
         self.ensure_store();
+        self.last_ui = Some(Instant::now());
+        if ui
+            .ctx()
+            .input(|i| !i.events.is_empty() || i.pointer.any_down())
+        {
+            self.last_activity = Instant::now();
+        }
         self.poll();
+        self.wanted_names.clear();
         if self.local_market != local_market {
             self.local_market = local_market.to_string();
             self.rows_dirty = true;
             self.observations_dirty = true;
             self.local_source.clear();
         }
-        // Keep cache expiry honest even when the user is idle. No automatic requests.
+        // Keep cache expiry and refreshes on time even when the user is idle.
         ui.ctx().request_repaint_after(Duration::from_secs(1));
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.view, MarketView::Prices, "Prix & graphiques");
@@ -551,6 +830,11 @@ impl MarketPanel {
             if old != self.web_mode {
                 self.rows_dirty = true;
                 self.local_source.clear();
+                self.refresh_failures = 0;
+                if self.web_mode {
+                    // Without a provider key the web history covers seven days.
+                    self.days = 7;
+                }
             }
             if !self.web_mode {
                 look::status(
@@ -573,7 +857,7 @@ impl MarketPanel {
                     )
                     .clicked()
                 {
-                    self.request(Request::Markets);
+                    self.user_request(Request::Markets);
                 }
                 let markets = self
                     .markets
@@ -584,7 +868,13 @@ impl MarketPanel {
                     .iter()
                     .find(|m| m.id == self.selected_web_market)
                     .map(Market::display)
-                    .unwrap_or_else(|| "Choisir un marché AHledger…".into());
+                    .unwrap_or_else(|| {
+                        if self.selected_web_market.is_empty() {
+                            "Choisir un marché AHledger…".into()
+                        } else {
+                            self.selected_web_market.clone()
+                        }
+                    });
                 let previous = self.selected_web_market.clone();
                 egui::ComboBox::from_id_salt("market_web_choice")
                     .selected_text(label)
@@ -602,9 +892,14 @@ impl MarketPanel {
                 if previous != self.selected_web_market {
                     self.table = None;
                     self.history = None;
+                    self.history_tried = None;
+                    self.queued = None;
+                    self.refresh_failures = 0;
+                    self.web_names.clear();
+                    self.names_tried.clear();
+                    self.names_retry_at = None;
                     self.rows_dirty = true;
-                    self.web_status =
-                        "Marché sélectionné. Chargez les prix pour consulter ses objets.".into();
+                    self.web_status.clear();
                 }
                 if ui
                     .add_enabled(
@@ -613,20 +908,49 @@ impl MarketPanel {
                     )
                     .clicked()
                 {
-                    self.request(Request::Table {
+                    self.user_request(Request::Table {
                         market: self.selected_web_market.clone(),
+                        revalidate: self.table.is_some(),
                     });
                 }
             });
-            ui.label(
-                RichText::new(&self.web_status)
+            if let Some(table) = self
+                .table
+                .as_ref()
+                .filter(|t| t.value.market == self.selected_web_market)
+            {
+                let label = self
+                    .markets
+                    .as_ref()
+                    .and_then(|c| c.value.iter().find(|m| m.id == self.selected_web_market))
+                    .map(Market::display)
+                    .unwrap_or_else(|| self.selected_web_market.clone());
+                let state = if table.is_valid() {
+                    format!("vérifié il y a {} s", table.checked_seconds_ago())
+                } else {
+                    "actualisation…".to_owned()
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "Connecté à AHledger · {label} · relevé du {} ({}) · {state}",
+                        date(table.value.observed_at),
+                        age(table.value.observed_at)
+                    ))
                     .small()
-                    .color(if self.in_flight.is_some() {
-                        GOLD
-                    } else {
-                        MUTED
-                    }),
-            );
+                    .color(TEAL),
+                );
+            }
+            if !self.web_status.is_empty() {
+                ui.label(
+                    RichText::new(&self.web_status)
+                        .small()
+                        .color(if self.in_flight.is_some() {
+                            GOLD
+                        } else {
+                            MUTED
+                        }),
+                );
+            }
         } else if self.local.points.is_empty() {
             ui.label(RichText::new("Aucun relevé enregistré. Importez l’addon ou saisissez un prix depuis l’atelier.").small().color(MUTED));
         }
@@ -652,12 +976,16 @@ impl MarketPanel {
                 if let Some(table) = self
                     .table
                     .as_ref()
-                    .filter(|c| c.is_valid() && c.value.market == self.selected_web_market)
+                    .filter(|c| c.value.market == self.selected_web_market)
                 {
                     for (&id, point) in &table.value.items {
                         let row = items.entry(id).or_insert_with(|| ItemRow {
                             id,
-                            name: format!("Objet #{id}"),
+                            name: self
+                                .web_names
+                                .get(&id)
+                                .map(|(name, _)| name.clone())
+                                .unwrap_or_else(|| format!("Objet #{id}")),
                             search: String::new(),
                             copper: None,
                             at: None,
@@ -688,11 +1016,20 @@ impl MarketPanel {
             for row in &mut self.rows {
                 row.search = format!("{} {}", crate::model::normalize_search(&row.name), row.id);
             }
+            // The provider list is ordered by id: names arriving while it scrolls must not
+            // move its rows.
+            let by_id = self.web_mode;
             self.rows.sort_by(|a, b| {
                 b.copper
                     .is_some()
                     .cmp(&a.copper.is_some())
-                    .then_with(|| a.search.cmp(&b.search))
+                    .then_with(|| {
+                        if by_id {
+                            a.id.cmp(&b.id)
+                        } else {
+                            a.search.cmp(&b.search)
+                        }
+                    })
             });
             self.rows_dirty = false;
             self.filter_dirty = true;
@@ -738,7 +1075,7 @@ impl MarketPanel {
         self.update_rows();
         if self.web_mode {
             ui.label(
-                RichText::new("Noms locaux · autres objets par identifiant")
+                RichText::new("Noms de votre addon, sinon noms AHledger chargés au défilement")
                     .small()
                     .color(MUTED),
             );
@@ -758,6 +1095,9 @@ impl MarketPanel {
             .max_height(rows_height)
             .auto_shrink([false, false])
             .show_rows(ui, 58., self.filtered.len(), |ui, range| {
+                if self.web_mode {
+                    self.want_names(range.clone());
+                }
                 for n in range {
                     let row = self.rows[self.filtered[n]].clone();
                     ui.push_id(row.id, |ui| {
@@ -880,7 +1220,7 @@ impl MarketPanel {
                         if main.clicked() {
                             self.select_item(row.id);
                             if self.web_mode {
-                                self.request(Request::History {
+                                self.user_request(Request::History {
                                     market: self.selected_web_market.clone(),
                                     item: row.id,
                                     days: self.days,
@@ -907,8 +1247,7 @@ impl MarketPanel {
             .history
             .as_ref()
             .filter(|c| {
-                c.is_valid()
-                    && c.value.market == self.selected_web_market
+                c.value.market == self.selected_web_market
                     && c.value.item_id == id
                     && c.value.days == self.days
             })
@@ -938,11 +1277,14 @@ impl MarketPanel {
             }
             ui.add_space(8.);
             ui.selectable_value(&mut self.days, 7, "7 jours");
-            ui.selectable_value(&mut self.days, 30, "30 jours");
+            if !self.web_mode {
+                // Provider history beyond seven days needs a key, which is not configured.
+                ui.selectable_value(&mut self.days, 30, "30 jours");
+            }
         });
         if old_days != self.days && self.web_mode {
             self.history = None;
-            self.request(Request::History {
+            self.user_request(Request::History {
                 market: self.selected_web_market.clone(),
                 item: id,
                 days: self.days,
@@ -956,7 +1298,7 @@ impl MarketPanel {
                 )
                 .clicked()
             {
-                self.request(Request::History {
+                self.user_request(Request::History {
                     market: self.selected_web_market.clone(),
                     item: id,
                     days: self.days,
@@ -979,12 +1321,15 @@ impl MarketPanel {
                     ui.label("Aucun dernier relevé fourni pour cet objet.");
                 }
                 draw_chart(ui, &history.points, self.days, true);
-                ui.hyperlink_to("Prix fournis par AHledger", &history.attribution_url);
+                if !history.notice.is_empty() {
+                    ui.label(RichText::new(&history.notice).small().color(MUTED));
+                }
+                ui.hyperlink_to("Prices from AHledger", &history.attribution_url);
             } else {
                 let latest = self
                     .table
                     .as_ref()
-                    .filter(|t| t.is_valid())
+                    .filter(|t| t.value.market == self.selected_web_market)
                     .and_then(|t| t.value.items.get(&id));
                 if let Some(point) = latest {
                     price_cards(ui, point.minimum, point.median, point.quantity);
@@ -999,7 +1344,7 @@ impl MarketPanel {
                     );
                 }
                 empty_chart(ui, "Historique non chargé pour cet objet et cette période.");
-                ui.hyperlink_to("Prix fournis par AHledger", "https://ahledger.com/");
+                ui.hyperlink_to("Prices from AHledger", "https://ahledger.com/");
             }
         } else {
             self.update_local_detail(id);
@@ -1193,11 +1538,11 @@ impl MarketPanel {
         egui::ScrollArea::vertical().id_salt("market_sources").show(ui, |ui| {
             source_card(ui, "Relevés de votre addon", "AH : minimum affiché / Auctionator", "Des observations datées sur le marché royaume / faction de votre addon. Le prix correspond à une unité ; aucune quantité en vente n’est disponible dans l’export actuel.");
             source_card(ui, "Vos saisies manuelles", "Prix indicatifs, conservés séparément", "Ajoutez ou corrigez un prix depuis l’atelier. La source reste explicite dans les coûts et l’historique ; ce n’est pas un relevé de vente réalisée.");
-            source_card(ui, "AHledger · WoW Forever", "Marché choisi explicitement dans la liste du fournisseur", "Prix minimum, médiane, quantités proposées et historique lorsque disponibles. Le marché web ne se déduit jamais automatiquement de votre royaume ou faction locale. L’accès à 30 jours dépend des droits du fournisseur.");
+            source_card(ui, "AHledger · WoW Forever", "Marché choisi explicitement dans la liste du fournisseur", "Prix minimum, médiane, quantités proposées et historique lorsque disponibles. Le marché web ne se déduit jamais automatiquement de votre royaume ou faction locale. Sans clé du fournisseur, l’historique web couvre sept jours.");
             ui.hyperlink_to("Documentation et conditions AHledger", "https://ahledger.com/developers");
             ui.label(RichText::new(&self.web_status).color(MUTED));
             if let Some(table) = &self.table { if table.is_valid() { ui.label(format!("Cache du tableau : encore {} s · relevé du {}", table.seconds_left(), date(table.value.observed_at))); } }
-            ui.label("Le cache web reste en mémoire jusqu’à son expiration. Il est ensuite supprimé ; aucun historique AHledger n’est archivé sur votre disque.");
+            ui.label("Les réponses web restent en mémoire pendant la durée permise par le fournisseur. Tant que cette vue est ouverte, elles sont ensuite redemandées ; sinon elles sont supprimées. Aucun historique AHledger n’est archivé sur votre disque.");
             ui.separator();
             ui.strong("Historique local");
             ui.label("30 jours maximum · 100 000 observations maximum · 20 Mio maximum. Les points les plus anciens sont retirés lorsque l’une de ces limites est atteinte.");
@@ -1227,7 +1572,11 @@ fn money(copper: u64) -> String {
 }
 fn date(at: i64) -> String {
     chrono::DateTime::from_timestamp(at, 0)
-        .map(|d| d.format("%d/%m/%Y %H:%M UTC").to_string())
+        .map(|d| {
+            d.with_timezone(&chrono::Local)
+                .format("%d/%m/%Y %H:%M")
+                .to_string()
+        })
         .unwrap_or_else(|| "Date inconnue".into())
 }
 fn age(at: i64) -> String {
@@ -1417,7 +1766,7 @@ fn draw_chart(ui: &mut egui::Ui, points: &[SeriesPoint], days: u32, provider: bo
             legend(ui, "Médiane", TEAL);
         }
         ui.label(
-            RichText::new(format!("prix en {unit} · UTC"))
+            RichText::new(format!("prix en {unit} · heure locale"))
                 .small()
                 .color(MUTED),
         );
@@ -1474,7 +1823,7 @@ fn draw_chart(ui: &mut egui::Ui, points: &[SeriesPoint], days: u32, provider: bo
         (now, egui::Align2::RIGHT_TOP, plot.right()),
     ] {
         let text = chrono::DateTime::from_timestamp(at, 0)
-            .map(|d| d.format("%d/%m").to_string())
+            .map(|d| d.with_timezone(&chrono::Local).format("%d/%m").to_string())
             .unwrap_or_default();
         painter.text(
             egui::pos2(x, plot.bottom() + 7.),
@@ -1735,5 +2084,195 @@ mod tests {
         assert_eq!(reduced.last().unwrap().at, 99_999);
         assert!(reduced.iter().any(|p| p.minimum == Some(999_999)));
         assert!(reduced.iter().any(|p| p.minimum == Some(1)));
+    }
+
+    const WEB_MARKET: &str = "forever.normal.horde.eu";
+
+    fn web_table(valid_for: Duration, expired_since: Duration) -> Cached<Table> {
+        let point = SeriesPoint {
+            at: 1_794_000_000,
+            minimum: Some(18),
+            median: Some(20),
+            quantity: Some(3),
+        };
+        Cached::for_test(
+            Table {
+                market: WEB_MARKET.into(),
+                observed_at: 1_794_000_000,
+                items: BTreeMap::from([(2589, point)]),
+            },
+            valid_for,
+            expired_since,
+        )
+    }
+
+    /// A panel showing the provider view, without any worker or network access.
+    fn web_panel() -> MarketPanel {
+        let mut panel = MarketPanel::default();
+        panel.set_preview(true);
+        panel.web_mode = true;
+        panel.selected_web_market = WEB_MARKET.into();
+        panel.last_ui = Some(Instant::now());
+        panel
+    }
+
+    #[test]
+    fn expired_provider_table_stays_on_screen_only_while_its_refresh_is_pending() {
+        let stale = || Some(web_table(Duration::ZERO, Duration::from_secs(10)));
+        let mut panel = web_panel();
+        panel.table = stale();
+        panel.poll();
+        assert!(panel.table.is_some(), "kept while the open view refreshes");
+        panel.update_rows();
+        assert_eq!(panel.rows[0].copper, Some(18));
+
+        panel.table = Some(web_table(
+            Duration::ZERO,
+            WEB_GRACE + Duration::from_secs(5),
+        ));
+        panel.poll();
+        assert!(panel.table.is_none(), "dropped after the grace period");
+        assert!(panel.rows.is_empty());
+        assert!(!panel.web_status.is_empty());
+
+        panel.table = stale();
+        panel.refresh_failures = WEB_MAX_FAILURES;
+        panel.poll();
+        assert!(panel.table.is_none(), "dropped once refreshes keep failing");
+
+        panel.refresh_failures = 0;
+        panel.table = stale();
+        panel.last_ui = None;
+        panel.poll();
+        assert!(panel.table.is_none(), "dropped when the view is closed");
+
+        if let Some(long_ago) = Instant::now().checked_sub(WEB_IDLE + Duration::from_secs(1)) {
+            panel.last_ui = Some(Instant::now());
+            panel.last_activity = long_ago;
+            panel.table = stale();
+            panel.poll();
+            assert!(panel.table.is_none(), "dropped when the window is idle");
+        }
+
+        let mut panel = web_panel();
+        panel.table = Some(web_table(Duration::from_secs(60), Duration::ZERO));
+        panel.last_ui = None;
+        panel.poll();
+        assert!(panel.table.is_some(), "a valid answer is kept in memory");
+    }
+
+    #[test]
+    fn unchanged_table_reply_renews_the_table_on_screen() {
+        let fresh = || Cached::for_test(Payload::TableUnchanged, Duration::from_secs(60), Duration::ZERO);
+        let mut panel = web_panel();
+        panel.table = Some(web_table(Duration::ZERO, Duration::from_secs(10)));
+        panel.store_reply(fresh());
+        assert!(panel.table.as_ref().unwrap().is_valid());
+        assert!(panel.queued.is_none());
+        // Without a table to renew, the full answer is requested instead.
+        panel.table = None;
+        panel.store_reply(fresh());
+        assert_eq!(
+            panel.queued,
+            Some(Request::Table {
+                market: WEB_MARKET.into(),
+                revalidate: false
+            })
+        );
+    }
+
+    #[test]
+    fn a_request_made_during_another_is_queued_and_the_latest_wins() {
+        let history = |item| Request::History {
+            market: WEB_MARKET.into(),
+            item,
+            days: 7,
+        };
+        let mut panel = MarketPanel::default();
+        panel.preview = false;
+        panel.selected_web_market = WEB_MARKET.into();
+        panel.in_flight = Some(Request::Markets);
+        panel.request(history(2589));
+        panel.request(history(2592));
+        assert_eq!(panel.queued, Some(history(2592)));
+        assert!(panel.web.is_none(), "queueing starts no worker");
+        // A failed list or table refresh must not replay what was chained behind it.
+        panel.web_failed(true);
+        assert!(panel.queued.is_none());
+        assert_eq!(panel.refresh_failures, 1);
+    }
+
+    #[test]
+    fn provider_names_fill_visible_rows_without_moving_them_or_hiding_addon_names() {
+        let mut panel = web_panel();
+        let mut table = web_table(Duration::from_secs(60), Duration::ZERO);
+        let point = table.value.items[&2589].clone();
+        for id in [10002, 10001, 2592] {
+            table.value.items.insert(id, point.clone());
+        }
+        panel.table = Some(table);
+        panel.names.insert(2589, "Étoffe de lin".into());
+        panel.update_rows();
+        let ids = |panel: &MarketPanel| panel.rows.iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ids(&panel), [2589, 2592, 10001, 10002]);
+
+        panel.want_names(0..4);
+        assert_eq!(panel.wanted_names, [2592, 10001, 10002], "addon names are not asked");
+
+        let names = BTreeMap::from([
+            (2589, "Linen Cloth".to_owned()),
+            (10002, "Shadoweave Pants".to_owned()),
+        ]);
+        panel.names_tried.extend([2592, 10001, 10002]);
+        panel.store_reply(Cached::for_test(
+            Payload::Names(names),
+            Duration::from_secs(300),
+            Duration::ZERO,
+        ));
+        assert_eq!(ids(&panel), [2589, 2592, 10001, 10002], "rows keep their place");
+        assert_eq!(panel.rows[0].name, "Étoffe de lin");
+        assert_eq!(panel.rows[3].name, "Shadoweave Pants");
+        panel.query = "shadoweave".into();
+        panel.filter_dirty = true;
+        panel.update_rows();
+        assert_eq!(panel.filtered.len(), 1);
+        panel.query.clear();
+        panel.filter_dirty = true;
+        panel.update_rows();
+
+        // Already asked: not requested again, even when the provider had no name.
+        panel.want_names(0..4);
+        assert!(panel.wanted_names.is_empty());
+        // The name survives a rebuild of the rows (new table) and names the detail view.
+        panel.rows_dirty = true;
+        panel.update_rows();
+        assert_eq!(panel.rows[3].name, "Shadoweave Pants");
+        assert_eq!(panel.item_name(10002), "Shadoweave Pants");
+
+        // Past its cache period and the grace delay, the name is dropped and may be asked again.
+        let old = Instant::now().checked_sub(WEB_GRACE + Duration::from_secs(5));
+        if let Some(old) = old {
+            panel.web_names.get_mut(&10002).unwrap().1 = old;
+            panel.poll();
+            assert!(!panel.web_names.contains_key(&10002));
+            panel.update_rows();
+            assert_eq!(panel.rows[3].name, "Objet #10002");
+            panel.want_names(0..4);
+            assert_eq!(panel.wanted_names, [10002]);
+        }
+    }
+
+    #[test]
+    fn remembered_provider_market_is_restored_only_when_well_formed() {
+        let mut panel = MarketPanel::default();
+        panel.days = 30;
+        panel.restore_web_choice(WEB_MARKET, true);
+        assert_eq!(panel.web_choice(), (WEB_MARKET, true));
+        assert_eq!(panel.days, 7);
+        for bad in ["retail.normal.neutral.us", "forever.normal.horde", "forever.../x.eu"] {
+            let mut panel = MarketPanel::default();
+            panel.restore_web_choice(bad, false);
+            assert_eq!(panel.web_choice(), ("", false));
+        }
     }
 }

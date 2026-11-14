@@ -11,6 +11,8 @@ use std::{
 const BASE: &str = "https://api.ahledger.com";
 const MAX_BODY: u64 = 8 * 1024 * 1024;
 const MAX_ITEMS: usize = 50_000;
+/// The provider's tooltip endpoint answers for at most this many items per call.
+pub const MAX_NAMES_PER_CALL: usize = 100;
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Market {
@@ -52,6 +54,8 @@ pub struct History {
     pub source: String,
     pub points: Vec<SeriesPoint>,
     pub attribution_url: String,
+    /// Provider notice (e.g. an access change announced for this range), shown as-is.
+    pub notice: String,
 }
 
 #[derive(Clone, Debug)]
@@ -66,18 +70,28 @@ pub enum Request {
     Markets,
     Table {
         market: String,
+        /// The panel still shows this market's table: an `ETag` revalidation may answer 304.
+        revalidate: bool,
     },
     History {
         market: String,
         item: u64,
         days: u32,
     },
+    /// Names of up to 100 items shown on screen.
+    Names {
+        market: String,
+        items: Vec<u64>,
+    },
 }
 
 pub enum Payload {
     Markets(Vec<Market>),
     Table(Table),
+    /// 304 Not Modified: the table already shown stays current for a new cache period.
+    TableUnchanged,
     History(History),
+    Names(BTreeMap<u64, String>),
 }
 pub struct Reply {
     pub request: Request,
@@ -87,6 +101,7 @@ pub struct Reply {
 pub struct Cached<T> {
     pub value: T,
     valid_until: Instant,
+    checked_at: Instant,
 }
 impl<T> Cached<T> {
     pub fn is_valid(&self) -> bool {
@@ -97,10 +112,34 @@ impl<T> Cached<T> {
             .saturating_duration_since(Instant::now())
             .as_secs()
     }
+    /// Time elapsed since the cache period ended; zero while still valid.
+    pub fn expired_for(&self) -> Duration {
+        Instant::now().saturating_duration_since(self.valid_until)
+    }
+    /// Seconds since the provider last confirmed this value (200 or 304).
+    pub fn checked_seconds_ago(&self) -> u64 {
+        self.checked_at.elapsed().as_secs()
+    }
+    /// A successful revalidation grants the value the cache period of the new response.
+    pub fn renew<U>(&mut self, fresh: &Cached<U>) {
+        self.valid_until = fresh.valid_until;
+        self.checked_at = fresh.checked_at;
+    }
     pub fn map<U>(self, map: impl FnOnce(T) -> U) -> Cached<U> {
         Cached {
             value: map(self.value),
             valid_until: self.valid_until,
+            checked_at: self.checked_at,
+        }
+    }
+    /// Test value valid for `valid_for`, or already expired since `expired_since`.
+    #[cfg(test)]
+    pub fn for_test(value: T, valid_for: Duration, expired_since: Duration) -> Self {
+        let now = Instant::now();
+        Cached {
+            value,
+            valid_until: (now + valid_for).checked_sub(expired_since).unwrap_or(now),
+            checked_at: now,
         }
     }
 }
@@ -128,6 +167,8 @@ impl WebWorker {
                     ))
                     .build();
                 let mut next_allowed = Instant::now();
+                // Validator of the last full table, kept in memory only: (market, ETag).
+                let mut etag: Option<(String, String)> = None;
                 while let Ok(request) = input.recv() {
                     while Instant::now() < next_allowed {
                         std::thread::sleep(
@@ -137,7 +178,7 @@ impl WebWorker {
                         );
                     }
                     let result = match &client {
-                        Ok(client) => fetch(client, &request, &mut next_allowed),
+                        Ok(client) => fetch(client, &request, &mut next_allowed, &mut etag),
                         Err(_) => Err("Impossible d’initialiser le client HTTPS.".into()),
                     };
                     next_allowed = next_allowed.max(Instant::now() + Duration::from_secs(2));
@@ -162,7 +203,7 @@ impl WebWorker {
     }
 }
 
-fn safe_market(id: &str) -> bool {
+pub fn safe_market(id: &str) -> bool {
     id.len() <= 100
         && id.starts_with("forever.")
         && id.split('.').count() == 4
@@ -175,10 +216,13 @@ fn fetch(
     client: &reqwest::blocking::Client,
     request: &Request,
     next_allowed: &mut Instant,
+    etag: &mut Option<(String, String)>,
 ) -> Result<Cached<Payload>, String> {
     let path = match request {
         Request::Markets => "/v1/markets".to_owned(),
-        Request::Table { market } if safe_market(market) => format!("/v1/pricetable/{market}"),
+        Request::Table { market, .. } if safe_market(market) => {
+            format!("/v1/pricetable/{market}")
+        }
         Request::History { market, item, days }
             if safe_market(market)
                 && *item > 0
@@ -187,9 +231,29 @@ fn fetch(
         {
             format!("/v1/prices/{market}/{item}?range={days}d")
         }
+        Request::Names { market, items }
+            if safe_market(market)
+                && (1..=MAX_NAMES_PER_CALL).contains(&items.len())
+                && items.iter().all(|id| (1..=1_000_000_000).contains(id)) =>
+        {
+            let ids: Vec<String> = items.iter().map(u64::to_string).collect();
+            format!("/v1/tooltip/{market}?items={}", ids.join(","))
+        }
         _ => return Err("Marché ou objet AHledger invalide.".into()),
     };
-    let response = client.get(format!("{BASE}{path}")).send().map_err(|err| {
+    let mut call = client.get(format!("{BASE}{path}"));
+    let mut conditional = false;
+    if let Request::Table {
+        market,
+        revalidate: true,
+    } = request
+    {
+        if let Some((_, tag)) = etag.as_ref().filter(|(known, _)| known == market) {
+            call = call.header("if-none-match", tag.as_str());
+            conditional = true;
+        }
+    }
+    let response = call.send().map_err(|err| {
         if err.is_timeout() {
             "AHledger ne répond pas dans le délai prévu.".to_string()
         } else {
@@ -215,7 +279,8 @@ fn fetch(
     if response.status().as_u16() == 403 {
         return Err("Accès refusé par AHledger. La période demandée peut nécessiter une clé ; aucune clé n’est configurée.".into());
     }
-    if !response.status().is_success() {
+    let unchanged = conditional && response.status().as_u16() == 304;
+    if !unchanged && response.status().as_u16() != 200 {
         return Err(format!(
             "AHledger : réponse HTTP {}.",
             response.status().as_u16()
@@ -232,7 +297,21 @@ fn fetch(
         "AHledger ne fournit pas de durée de cache exploitable ; données non conservées."
             .to_string()
     })?;
-    let valid_until = Instant::now() + ttl;
+    let checked_at = Instant::now();
+    let valid_until = checked_at + ttl;
+    if unchanged {
+        return Ok(Cached {
+            value: Payload::TableUnchanged,
+            valid_until,
+            checked_at,
+        });
+    }
+    let new_tag = response
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| safe_etag(v))
+        .map(str::to_owned);
     let mut bytes = Vec::new();
     response
         .take(MAX_BODY + 1)
@@ -246,15 +325,28 @@ fn fetch(
     let now = chrono::Utc::now().timestamp();
     let value = match request {
         Request::Markets => Payload::Markets(parse_markets(text)?),
-        Request::Table { market } => Payload::Table(parse_table(text, market, now)?),
+        Request::Table { market, .. } => {
+            let table = parse_table(text, market, now)?;
+            *etag = new_tag.map(|tag| (market.clone(), tag));
+            Payload::Table(table)
+        }
         Request::History { market, item, days } => {
             Payload::History(parse_history(text, market, *item, *days, now)?)
         }
+        Request::Names { market, items } => Payload::Names(parse_names(text, market, items)?),
     };
     if Instant::now() >= valid_until {
         return Err("La réponse AHledger a expiré pendant son chargement.".into());
     }
-    Ok(Cached { value, valid_until })
+    Ok(Cached {
+        value,
+        valid_until,
+        checked_at,
+    })
+}
+
+fn safe_etag(value: &str) -> bool {
+    (2..=200).contains(&value.len()) && value.bytes().all(|c| c.is_ascii_graphic())
 }
 
 fn retry_seconds(value: Option<&str>, now: i64) -> u64 {
@@ -270,7 +362,14 @@ fn retry_seconds(value: Option<&str>, now: i64) -> u64 {
         .unwrap_or(60)
 }
 
-/// Private cache: do not use s-maxage, nor retain a no-cache/no-store response.
+/// How long a response may be kept, counted from its reception by this client.
+///
+/// AHledger asks clients to keep an answer "for as long as its Cache-Control header allows,
+/// then ask again". Its CDN keeps answers longer than `max-age` (`s-maxage=300` for
+/// `max-age=60`), so `Age` routinely exceeds `max-age` and `max-age - Age` alone would
+/// reject most answers. The period is therefore `max-age - Age`, with a floor of 60 s
+/// that never exceeds `max-age` itself. `s-maxage` is ignored; `no-store`/`no-cache`
+/// responses are never retained.
 fn cache_ttl(control: Option<&str>, age: Option<&str>) -> Option<Duration> {
     let mut max_age: Option<u64> = None;
     for part in control?.split(',') {
@@ -287,7 +386,8 @@ fn cache_ttl(control: Option<&str>, age: Option<&str>) -> Option<Duration> {
         Some(v) => v.trim().parse::<u64>().ok()?,
         None => 0,
     };
-    let seconds = max_age?.saturating_sub(age).min(3600);
+    let max_age = max_age?.min(3600);
+    let seconds = max_age.saturating_sub(age).max(max_age.min(60));
     (seconds > 0).then(|| Duration::from_secs(seconds))
 }
 
@@ -313,6 +413,41 @@ fn parse_markets(text: &str) -> Result<Vec<Market>, String> {
     result.markets.sort_by(|a, b| a.id.cmp(&b.id));
     result.markets.dedup_by(|a, b| a.id == b.id);
     Ok(result.markets)
+}
+
+/// Item names for the ids that were asked; anything else in the answer is ignored.
+fn parse_names(text: &str, expected: &str, asked: &[u64]) -> Result<BTreeMap<u64, String>, String> {
+    #[derive(Deserialize)]
+    struct MarketRef {
+        slug: String,
+    }
+    #[derive(Deserialize)]
+    struct Item {
+        id: u64,
+        #[serde(default)]
+        name: String,
+    }
+    #[derive(Deserialize)]
+    struct Envelope {
+        market: MarketRef,
+        items: Vec<Item>,
+    }
+    let raw: Envelope = serde_json::from_str(text)
+        .map_err(|_| "Noms d’objets AHledger illisibles.".to_string())?;
+    if raw.market.slug.replace('/', ".") != expected {
+        return Err("Les noms AHledger ne correspondent pas au marché choisi.".into());
+    }
+    if raw.items.len() > MAX_NAMES_PER_CALL {
+        return Err("Réponse de noms AHledger trop volumineuse.".into());
+    }
+    let mut names = BTreeMap::new();
+    for item in raw.items {
+        let name = crate::model::clean_text(&item.name, 300);
+        if asked.contains(&item.id) && !name.trim().is_empty() {
+            names.insert(item.id, name);
+        }
+    }
+    Ok(names)
 }
 
 fn valid_time(at: i64, now: i64) -> bool {
@@ -426,6 +561,8 @@ fn parse_history(
     }
     #[derive(Deserialize)]
     struct Envelope {
+        #[serde(default)]
+        notice: Option<String>,
         market: String,
         item: Item,
         range: String,
@@ -447,6 +584,10 @@ fn parse_history(
     if raw.series.len() > 3000 {
         return Err("Historique AHledger trop volumineux.".into());
     }
+    let notice = raw
+        .notice
+        .map(|n| crate::model::clean_text(&n, 300))
+        .unwrap_or_default();
     let mut points = Vec::with_capacity(raw.series.len());
     for point in raw.series {
         let at = timestamp(&point.t, now).ok_or("Date AHledger invalide.")?;
@@ -499,6 +640,7 @@ fn parse_history(
         source,
         points,
         attribution_url,
+        notice,
     })
 }
 
@@ -519,11 +661,26 @@ mod tests {
         assert_eq!(retry_seconds(Some("invalid"), now), 60);
     }
     #[test]
-    fn cache_expiry_and_revalidation_are_strict() {
+    fn cache_period_follows_max_age_behind_the_provider_cdn() {
+        let secs = |control, age| cache_ttl(Some(control), age).map(|d| d.as_secs());
+        // Headers observed on api.ahledger.com on 2026-11-14.
         assert_eq!(
-            cache_ttl(Some("public, max-age=60"), Some("50")),
-            Some(Duration::from_secs(10))
+            secs("public, max-age=60, s-maxage=300", Some("148")),
+            Some(60)
         );
+        assert_eq!(
+            secs("public, max-age=60, s-maxage=300", Some("252")),
+            Some(60)
+        );
+        assert_eq!(secs("public, max-age=60, s-maxage=60", Some("58")), Some(60));
+        assert_eq!(secs("public, max-age=300", Some("220")), Some(80));
+        assert_eq!(secs("public, max-age=300", Some("290")), Some(60));
+        assert_eq!(secs("public, max-age=300", None), Some(300));
+        assert_eq!(secs("private, max-age=60", None), Some(60));
+        // Never longer than max-age, never longer than an hour.
+        assert_eq!(secs("max-age=20", Some("500")), Some(20));
+        assert_eq!(secs("max-age=86400", None), Some(3600));
+        assert!(cache_ttl(Some("max-age=60"), Some("invalid")).is_none());
         for control in [
             "no-store, max-age=60",
             "no-cache, max-age=60",
@@ -532,13 +689,108 @@ mod tests {
         ] {
             assert!(cache_ttl(Some(control), None).is_none());
         }
-        assert!(cache_ttl(Some("max-age=60"), Some("60")).is_none());
         assert!(cache_ttl(None, None).is_none());
-        let expired = Cached {
-            value: 1,
-            valid_until: Instant::now() - Duration::from_secs(1),
-        };
+        let mut expired = Cached::for_test(1, Duration::ZERO, Duration::from_secs(5));
         assert!(!expired.is_valid());
+        assert!(expired.expired_for() >= Duration::from_secs(4));
+        let fresh = Cached::for_test((), Duration::from_secs(60), Duration::ZERO);
+        expired.renew(&fresh);
+        assert!(expired.is_valid());
+        assert_eq!(expired.value, 1);
+    }
+    #[test]
+    fn validators_are_bounded_header_values() {
+        assert!(safe_etag("\"320143de479c5cf98466\""));
+        assert!(safe_etag("W/\"abc\""));
+        assert!(!safe_etag(""));
+        assert!(!safe_etag("\"a b\""));
+        assert!(!safe_etag(&"x".repeat(201)));
+    }
+    #[test]
+    fn names_are_limited_to_the_requested_items_and_market() {
+        let text = r#"{"market":{"slug":"forever/normal/horde/eu","label":"Normal Horde EU"},"items":[{"id":10001,"name":"Black Mageweave Robe","quality":"UNCOMMON","median":6400},{"id":10002,"name":"Shadoweave Pants"},{"id":7,"name":"Not asked"},{"id":10003,"name":"  "}]}"#;
+        let names = parse_names(text, "forever.normal.horde.eu", &[10001, 10002, 10003]).unwrap();
+        assert_eq!(names.len(), 2);
+        assert_eq!(names[&10002], "Shadoweave Pants");
+        assert!(parse_names(text, "forever.normal.alliance.eu", &[10001]).is_err());
+        assert!(parse_names("{}", "forever.normal.horde.eu", &[10001]).is_err());
+    }
+    #[test]
+    fn history_keeps_the_provider_notice() {
+        let text = r#"{"notice":"From 10 December 2026, range=30d needs a free API key.","market":"forever.normal.horde.eu","item":{"id":35,"name":"Bent Staff"},"range":"30d","latest":null,"series":[]}"#;
+        let history =
+            parse_history(text, "forever.normal.horde.eu", 35, 30, 1_795_000_000).unwrap();
+        assert!(history.notice.starts_with("From 10 December 2026"));
+    }
+    /// Live check against the real provider (4 requests); run by hand:
+    /// `cargo test --bin la-taverne-native ahledger_live -- --ignored --nocapture`
+    #[test]
+    #[ignore = "réseau : interroge api.ahledger.com"]
+    fn ahledger_live_answers_are_usable() {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .user_agent(format!(
+                "LaTaverne/{} (AHledger public client)",
+                env!("CARGO_PKG_VERSION")
+            ))
+            .build()
+            .unwrap();
+        let mut next = Instant::now();
+        let mut etag = None;
+        let market = "forever.normal.horde.eu".to_string();
+        let mut get = |request: Request, etag: &mut Option<(String, String)>| {
+            std::thread::sleep(Duration::from_secs(2));
+            let cached = fetch(&client, &request, &mut next, etag).expect("réponse AHledger");
+            assert!(cached.seconds_left() >= 30, "durée de cache trop courte");
+            cached.value
+        };
+        let Payload::Markets(markets) = get(Request::Markets, &mut etag) else {
+            panic!("liste des marchés attendue")
+        };
+        assert!(markets.iter().any(|m| m.id == market));
+        let table = Request::Table {
+            market: market.clone(),
+            revalidate: true,
+        };
+        let Payload::Table(first) = get(table.clone(), &mut etag) else {
+            panic!("tableau attendu")
+        };
+        assert!(!first.items.is_empty());
+        assert!(etag.is_some(), "ETag attendu sur le tableau");
+        assert!(matches!(
+            get(table, &mut etag),
+            Payload::TableUnchanged | Payload::Table(_)
+        ));
+        let item = *first.items.keys().next().unwrap();
+        let Payload::History(history) = get(
+            Request::History {
+                market,
+                item,
+                days: 7,
+            },
+            &mut etag,
+        ) else {
+            panic!("historique attendu")
+        };
+        assert_eq!(history.item_id, item);
+        let asked: Vec<u64> = first.items.keys().take(3).copied().collect();
+        let Payload::Names(names) = get(
+            Request::Names {
+                market: "forever.normal.horde.eu".into(),
+                items: asked,
+            },
+            &mut etag,
+        ) else {
+            panic!("noms attendus")
+        };
+        assert!(!names.is_empty());
+        println!("{names:?}");
+        println!(
+            "{} marchés, {} objets, {} points",
+            markets.len(),
+            first.items.len(),
+            history.points.len()
+        );
     }
     #[test]
     fn tables_preserve_missing_metrics_and_check_market_and_count() {
