@@ -117,6 +117,13 @@ pub struct AddonPanel {
     snapshots_revision: u64,
     installation: Option<mpsc::Receiver<Result<PathBuf, String>>>,
     install_status: String,
+    /// Folder of the installation in progress, and of one waiting for the game to close.
+    install_folder: Option<PathBuf>,
+    install_waiting: Option<PathBuf>,
+    install_check: Instant,
+    /// Version of the addon found in the game folder, re-read from time to time.
+    installed_addon: Option<String>,
+    version_check: Option<Instant>,
     view: view::View,
     discovery: Option<mpsc::Receiver<(PathBuf, Result<Vec<PathBuf>, String>)>>,
     saved: Saved,
@@ -175,6 +182,11 @@ impl Default for AddonPanel {
             snapshots_revision: 1,
             installation: None,
             install_status: String::new(),
+            install_folder: None,
+            install_waiting: None,
+            install_check: Instant::now(),
+            installed_addon: None,
+            version_check: None,
             view: Default::default(),
             discovery: None,
             saved,
@@ -221,6 +233,7 @@ impl AddonPanel {
         if self.installation.is_some() {
             return;
         }
+        let target = folder.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         match std::thread::Builder::new()
             .name("taverne-addon-install".into())
@@ -229,6 +242,8 @@ impl AddonPanel {
             }) {
             Ok(_) => {
                 self.installation = Some(rx);
+                self.install_folder = Some(target);
+                self.install_waiting = None;
                 self.install_status = "Installation de l'addon…".into();
             }
             Err(e) => self.install_status = format!("Installation indisponible : {e}"),
@@ -310,6 +325,31 @@ impl AddonPanel {
             }
         }
         latest.into_values().take(MAX_CHARACTERS).collect()
+    }
+    /// (installed, bundled) when the addon in the game folder is older than the application's.
+    pub fn outdated_addon(&self) -> Option<(String, String)> {
+        let bundled = crate::addon_install::bundled_version();
+        self.installed_addon
+            .clone()
+            .filter(|installed| crate::addon_install::outdated(installed, &bundled))
+            .map(|installed| (installed, bundled))
+    }
+    pub fn install_status(&self) -> &str {
+        &self.install_status
+    }
+    pub fn install_busy(&self) -> bool {
+        self.installation.is_some() || self.install_waiting.is_some()
+    }
+    /// Updates the addon in the game folder already known to the application.
+    pub fn update_addon(&mut self) {
+        if let Some(folder) = self.saved.wow_folder.clone() {
+            self.install_addon(folder);
+        }
+    }
+    pub fn cancel_waiting_install(&mut self) {
+        if self.install_waiting.take().is_some() {
+            self.install_status = "Mise à jour en attente annulée.".into();
+        }
     }
     pub fn unpublish_all(&mut self) {
         if !self.saved.published.is_empty() {
@@ -499,9 +539,16 @@ impl AddonPanel {
             })
         {
             self.installation = None;
+            self.version_check = None;
             match result {
+                // The game is running: keep the request and carry it out when the game closes.
+                Err(e) if e == crate::addon_install::GAME_OPEN && self.install_folder.is_some() => {
+                    self.install_waiting = self.install_folder.take();
+                    self.install_check = Instant::now();
+                    self.install_status = "WoW est ouvert : l’addon sera mis à jour tout seul dès que vous quitterez le jeu. Laissez La Taverne ouverte.".into();
+                }
                 Ok(folder) => {
-                    self.install_status="Addon installé et à jour. Lancez WoW, activez La Taverne puis cliquez sur sa chope pour créer le premier relevé.".into();
+                    self.install_status=format!("Addon {} installé. Lancez WoW (ou relancez-le s’il était ouvert), activez La Taverne puis cliquez sur sa chope pour créer un relevé.", crate::addon_install::bundled_version());
                     self.saved.wow_folder = Some(folder.clone());
                     self.saved.automatic = true;
                     self.save();
@@ -509,6 +556,30 @@ impl AddonPanel {
                 }
                 Err(e) => self.install_status = e,
             }
+        }
+        // A request made while the game was running goes through once the game is closed.
+        if self.installation.is_none()
+            && self.install_waiting.is_some()
+            && self.install_check.elapsed() >= Duration::from_secs(5)
+        {
+            self.install_check = Instant::now();
+            if crate::addon_install::game_is_closed() {
+                if let Some(folder) = self.install_waiting.take() {
+                    self.install_addon(folder);
+                }
+            }
+        }
+        // Which addon version is in the game folder: looked up now and then, never every frame.
+        if self
+            .version_check
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
+        {
+            self.version_check = Some(Instant::now());
+            self.installed_addon = self
+                .saved
+                .wow_folder
+                .as_deref()
+                .and_then(crate::addon_install::installed_version);
         }
         if let Some(result) = self.discovery.as_ref().map(|rx| rx.try_recv()) {
             match result {
@@ -758,6 +829,11 @@ mod tests {
             snapshots_revision: 1,
             installation: None,
             install_status: String::new(),
+            install_folder: None,
+            install_waiting: None,
+            install_check: Instant::now(),
+            installed_addon: None,
+            version_check: None,
             view: Default::default(),
             discovery: None,
             saved: Saved {
@@ -831,6 +907,11 @@ mod tests {
             snapshots_revision: 1,
             installation: None,
             install_status: String::new(),
+            install_folder: None,
+            install_waiting: None,
+            install_check: Instant::now(),
+            installed_addon: None,
+            version_check: None,
             view: Default::default(),
             discovery: None,
             saved: Saved {
@@ -895,6 +976,11 @@ mod tests {
             snapshots_revision: 1,
             installation: None,
             install_status: String::new(),
+            install_folder: None,
+            install_waiting: None,
+            install_check: Instant::now(),
+            installed_addon: None,
+            version_check: None,
             view: Default::default(),
             discovery: None,
             saved: Saved {

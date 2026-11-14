@@ -29,6 +29,25 @@ Palier de risque : 🔴 Structurant (donnée durable sur le serveur, nouveau con
    le groupe est relu toutes les cinq minutes et le serveur répond « inchangé » quand rien n'a bougé. Une
    copie locale (`group-cache.json`) permet d'afficher les recettes des amis dès le démarrage.
 
+### Installation de l'addon (correctif du 14 novembre 2026, après signalement)
+
+Constat sur le PC de Brice : l'addon installé dans WoW était encore la 0.3.0 du 12 novembre (quatre fichiers,
+sans `Economy.lua`), alors que l'application embarquait la 0.4.0 puis la 0.5.3. Deux causes :
+l'application se met à jour seule mais **pas l'addon** du dossier du jeu ; et l'installation est refusée tant
+que WoW tourne, avec un simple message sous le bouton, d'où l'impression que « rien ne se passe ».
+
+- **Mise à jour différée.** Si WoW est ouvert au moment du clic, la demande est gardée et l'addon est
+  installé tout seul dès que le jeu est fermé (vérification toutes les cinq secondes). Le message le dit, et
+  la demande peut être annulée. La règle « jamais pendant que le jeu tourne » est conservée.
+- **Bandeau « Addon WoW »** en haut de la fenêtre quand la version installée dans le jeu est plus ancienne
+  que celle de l'application, avec un bouton « Mettre à jour l'addon » et l'état de l'installation.
+- **Versions affichées** près du bouton d'installation : version installée dans WoW et version de
+  l'application.
+- Le message de réussite indique la version installée et rappelle de relancer WoW.
+
+Vérifié en lecture seule sur le dossier réel : « addon installé 0.3.0, inclus 0.5.3, à mettre à jour, jeu
+ouvert ». L'installation elle-même n'a pas été lancée sur ce dossier.
+
 ### Serveur
 
 7. Nouvelle route `POST /v1/group` (actions `publish`, `list`, `forget`), authentifiée comme le calendrier.

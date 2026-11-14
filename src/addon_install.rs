@@ -46,8 +46,50 @@ fn checked(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+/// Said when the game is running. The interface recognises it to wait for the game to close.
+pub const GAME_OPEN: &str = "Fermez WoW avant de mettre à jour l’addon, puis réessayez.";
 pub fn install(folder: &Path) -> Result<PathBuf, String> {
     install_checked(folder, game_closed)
+}
+pub fn game_is_closed() -> bool {
+    game_closed().is_ok()
+}
+fn version_of(toc: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(toc)
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("## Version:"))
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty() && v.len() <= 32 && !v.chars().any(char::is_control))
+}
+/// Version of the addon shipped inside the application.
+pub fn bundled_version() -> String {
+    version_of(FILES[0].1).unwrap_or_default()
+}
+/// Version of the addon found in the game folder (`World of Warcraft` or `_forever_`), if any.
+pub fn installed_version(folder: &Path) -> Option<String> {
+    use std::io::Read;
+    let client = if folder.join("_forever_").is_dir() {
+        folder.join("_forever_")
+    } else {
+        folder.to_path_buf()
+    };
+    let mut bytes = Vec::new();
+    fs::File::open(client.join("Interface/AddOns/LaTaverne/LaTaverne.toc"))
+        .ok()?
+        .take(8192)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    version_of(&bytes)
+}
+/// True when the installed addon is older than the bundled one (or cannot be compared).
+pub fn outdated(installed: &str, bundled: &str) -> bool {
+    match (
+        semver::Version::parse(installed),
+        semver::Version::parse(bundled),
+    ) {
+        (Ok(installed), Ok(bundled)) => installed < bundled,
+        _ => installed != bundled,
+    }
 }
 #[cfg(windows)]
 fn game_closed() -> Result<(), String> {
@@ -82,7 +124,7 @@ fn game_closed() -> Result<(), String> {
             let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_lowercase();
             if ["wow.exe", "wowclassic.exe", "wowb.exe"].contains(&name.as_str()) {
                 CloseHandle(handle);
-                return Err("Fermez WoW avant de mettre à jour l’addon, puis réessayez.".into());
+                return Err(GAME_OPEN.into());
             }
             valid = Process32NextW(handle, &mut entry);
         }
@@ -171,6 +213,45 @@ mod tests {
     use super::*;
     fn install(folder: &Path) -> Result<PathBuf, String> {
         super::install_checked(folder, || Ok(()))
+    }
+    #[test]
+    fn versions_are_read_and_compared() {
+        // The bundled addon always carries a readable version.
+        assert!(semver::Version::parse(&bundled_version()).is_ok());
+        // Read-only look at a real game folder, when one is named:
+        // TAVERNE_WOW_FOLDER="D:\World of Warcraft" cargo test versions_are_read -- --nocapture
+        if let Ok(folder) = std::env::var("TAVERNE_WOW_FOLDER") {
+            let installed = installed_version(Path::new(&folder));
+            println!(
+                "dossier réel : addon installé {installed:?}, inclus {}, à mettre à jour : {:?}, jeu fermé : {}",
+                bundled_version(),
+                installed.as_deref().map(|v| outdated(v, &bundled_version())),
+                game_is_closed()
+            );
+        }
+        assert_eq!(version_of(b"## Interface: 16001\r\n## Version: 0.3.0\r\n"), Some("0.3.0".into()));
+        assert_eq!(version_of(b"## Title: La Taverne\n"), None);
+        assert!(outdated("0.3.0", "0.5.3"));
+        assert!(outdated("0.4.0", "0.10.0"), "numeric, not alphabetical");
+        assert!(!outdated("0.5.3", "0.5.3"));
+        assert!(!outdated("0.6.0", "0.5.3"));
+        assert!(outdated("inconnue", "0.5.3"));
+        let root = std::env::temp_dir().join(format!("taverne-version-{}", uuid::Uuid::new_v4()));
+        let client = root.join("_forever_");
+        assert_eq!(installed_version(&root), None);
+        fs::create_dir_all(client.join("Interface/AddOns")).unwrap();
+        fs::write(client.join("Wow.exe"), b"fixture").unwrap();
+        install(&root).unwrap();
+        // Found from the game root as well as from the client folder.
+        assert_eq!(installed_version(&root), Some(bundled_version()));
+        assert_eq!(installed_version(&client), Some(bundled_version()));
+        fs::write(
+            client.join("Interface/AddOns/LaTaverne/LaTaverne.toc"),
+            b"## Interface: 16001\n## Version: 0.3.0\n",
+        )
+        .unwrap();
+        assert_eq!(installed_version(&client), Some("0.3.0".into()));
+        let _ = fs::remove_dir_all(root);
     }
     #[test]
     fn installs_updates_and_keeps_saves_and_other_addons() {

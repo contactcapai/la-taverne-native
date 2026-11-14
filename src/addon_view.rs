@@ -65,7 +65,14 @@ impl AddonPanel {
                 if self.saved.wow_folder.is_some() && ui.add_enabled(!picker_busy && self.installation.is_none(), egui::Button::new("Choisir un autre dossier WoW")).clicked() { browse=Some(PickerKind::InstallAddon); }
             });
             if self.installation.is_some() { ui.spinner(); }
-            if !self.install_status.is_empty() { ui.colored_label(GOLD,&self.install_status); }
+            if self.install_waiting.is_some() && ui.small_button("Annuler la mise à jour en attente").clicked() { self.cancel_waiting_install(); }
+            if !self.install_status.is_empty() { ui.colored_label(GOLD,RichText::new(&self.install_status).strong()); }
+            let bundled=crate::addon_install::bundled_version();
+            match (&self.installed_addon,self.outdated_addon()) {
+                (_,Some((installed,_)))=>{ui.colored_label(GOLD,format!("Addon installé dans WoW : {installed} · version de l’application : {bundled}. Mise à jour à faire."));}
+                (Some(installed),None)=>{ui.small(format!("Addon installé dans WoW : {installed}, à jour."));}
+                (None,None)=>{if self.saved.wow_folder.is_some(){ui.small(format!("Aucun addon La Taverne trouvé dans ce dossier. Version de l’application : {bundled}."));}}
+            }
             if let Some(folder)=&self.saved.wow_folder { ui.small(format!("Votre WoW : {}",folder.display())); }
             ui.small("Addon inclus dans l'application. Les anciennes versions sont sauvegardées ; vos personnages et les autres addons sont conservés.");
         });

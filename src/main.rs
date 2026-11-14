@@ -193,6 +193,8 @@ struct App {
     rejoin: Option<(u32, Instant)>,
     /// The connection now in flight is automatic attempt number n.
     rejoining: Option<u32>,
+    /// The "addon out of date" banner was dismissed for this session.
+    addon_warning_dismissed: bool,
     group: group_sync::GroupSync,
     group_forget_confirm: bool,
     group_key_draft: String,
@@ -438,6 +440,7 @@ impl App {
             data_warning,
             rejoin: None,
             rejoining: None,
+            addon_warning_dismissed: false,
             group: group_sync::GroupSync::new(ui_calendar::identity_token()),
             group_forget_confirm: false,
             group_key_draft: String::new(),
@@ -1768,6 +1771,39 @@ impl eframe::App for App {
                         self.data_warning = None;
                     }
                 });
+                ui.add_space(6.);
+            });
+        }
+        // The application updates itself; the addon in the game folder does not. Say so.
+        if let Some((installed, bundled)) = self
+            .addon_panel
+            .outdated_addon()
+            .filter(|_| !self.addon_warning_dismissed && self.render_check.is_none())
+        {
+            egui::TopBottomPanel::top("addon-warning").show(ctx, |ui| {
+                ui.add_space(6.);
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(GOLD, "Addon WoW :");
+                    ui.label(format!(
+                        "la version installée dans le jeu ({installed}) est plus ancienne que celle de l’application ({bundled}). Certains relevés manquent tant qu’elle n’est pas mise à jour."
+                    ));
+                    if ui
+                        .add_enabled(
+                            !self.addon_panel.install_busy(),
+                            egui::Button::new("Mettre à jour l’addon"),
+                        )
+                        .clicked()
+                    {
+                        self.addon_panel.update_addon();
+                    }
+                    if ui.small_button("Plus tard").clicked() {
+                        self.addon_warning_dismissed = true;
+                    }
+                });
+                let status = self.addon_panel.install_status();
+                if !status.is_empty() {
+                    ui.colored_label(GOLD, RichText::new(status).strong());
+                }
                 ui.add_space(6.);
             });
         }
