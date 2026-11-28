@@ -51,6 +51,14 @@ fn age(s: &Snapshot) -> String {
         _ => format!("Dernier relevé il y a {} j", minutes / 1440),
     }
 }
+fn elsewhere_age(captured_at: i64) -> String {
+    let minutes = (chrono::Utc::now().timestamp() - captured_at).max(0) / 60;
+    match minutes {
+        0..=59 => "Relevé il y a moins d’une heure".into(),
+        60..=1439 => format!("Relevé il y a {} h", minutes / 60),
+        _ => format!("Relevé il y a {} j", minutes / 1440),
+    }
+}
 impl AddonPanel {
     fn installation_controls(&mut self, ui: &mut egui::Ui, picker_busy: bool) -> Option<PickerKind> {
         let mut browse=None;
@@ -164,12 +172,23 @@ impl AddonPanel {
                             if self.worker.is_some()||self.discovery.is_some(){ui.spinner();}
                             if !self.status.is_empty(){ui.colored_label(GOLD,&self.status);}
                             ui.add_space(12.);
-                            if self.saved.sources.is_empty(){panel().show(ui,|ui|{ui.strong("Bienvenue dans votre carnet d’aventures");ui.label("Activez La Taverne en jeu, cliquez sur sa chope puis sur Actualiser. Connectez ensuite le dossier de WoW ici.");ui.small("Chaque reroll apparaît après son premier relevé en jeu.");});}
+                            let elsewhere=self.elsewhere();
+                            if self.saved.sources.is_empty(){panel().show(ui,|ui|{ui.strong("Bienvenue dans votre carnet d’aventures");ui.label("Activez La Taverne en jeu, cliquez sur sa chope puis sur Actualiser. Connectez ensuite le dossier de WoW ici.");ui.small("Chaque reroll apparaît après son premier relevé en jeu.");if elsewhere.is_empty(){ui.small("Déjà des personnages publiés depuis un autre PC ? Collez votre clé de groupe dans Réglages → Mémoire du groupe : ils reviennent ici avec leurs métiers et leurs recettes.");}});ui.add_space(8.);}
                             let mut sources=self.saved.sources.clone(); sources.sort_by_key(|s|(self.saved.main.as_ref()!=Some(&s.path),s.snapshot.as_ref().map(|s|s.name.clone()).unwrap_or_default()));
                             let count=if ui.available_width()>720. {2}else{1};
                             for row in sources.chunks(count) {
                                 ui.columns(count,|cols|{for (i,source) in row.iter().enumerate(){self.roster_card(&mut cols[i],source);}});
                                 ui.add_space(8.);
+                            }
+                            if !elsewhere.is_empty(){
+                                ui.add_space(4.);
+                                ui.heading("Retrouvés dans la mémoire du groupe");
+                                ui.label(RichText::new("Publiés depuis un autre PC avec votre clé de groupe. Métiers et recettes sont disponibles dans l’Atelier ; l’équipement et les sacs restent sur le PC d’origine.").color(MUTED));
+                                ui.add_space(8.);
+                                for row in elsewhere.chunks(count) {
+                                    ui.columns(count,|cols|{for (i,character) in row.iter().enumerate(){self.elsewhere_card(&mut cols[i],character);}});
+                                    ui.add_space(8.);
+                                }
                             }
                         }
                         1=>{apply=self.draw_character_detail(ui,card);}
@@ -242,6 +261,45 @@ impl AddonPanel {
                 && ui.small_button("Définir comme principal").clicked()
             {
                 self.saved.main = Some(source.path.clone());
+                self.save();
+            }
+        });
+    }
+    /// A character of the player known only through the group memory.
+    fn elsewhere_card(&mut self, ui: &mut egui::Ui, c: &crate::group::Character) {
+        panel().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.set_min_height(150.);
+            ui.horizontal(|ui| {
+                self.view
+                    .portrait(ui, &c.class_name, &c.race, Vec2::splat(48.));
+                ui.vertical(|ui| {
+                    ui.strong(RichText::new(&c.name).size(19.).color(GOLD));
+                    ui.label(format!("{} · niveau {}", c.class_name, c.level));
+                    ui.small(if c.main {
+                        "PERSONNAGE PRINCIPAL · AUTRE PC"
+                    } else {
+                        "PUBLIÉ DEPUIS UN AUTRE PC"
+                    });
+                });
+            });
+            if c.professions.is_empty() {
+                ui.small("Aucun métier relevé.");
+            }
+            for p in &c.professions {
+                let recipes = c.recipes.iter().filter(|r| r.profession == p.name).count();
+                ui.small(format!(
+                    "{} {}/{} · {} recette(s)",
+                    p.name, p.rank, p.max_rank, recipes
+                ));
+            }
+            ui.small(RichText::new(elsewhere_age(c.captured_at)).color(MUTED));
+            if ui
+                .small_button("Retirer de la mémoire du groupe")
+                .on_hover_text("Le personnage ne sera plus visible de vos amis, ni ici. Il reste intact sur son PC d’origine.")
+                .clicked()
+            {
+                self.withdraw(c.key.clone());
                 self.save();
             }
         });
@@ -327,8 +385,10 @@ impl AddonPanel {
             ui.small("Identité, équipement et métiers partagés. Les sacs restent privés.");
             if ui.checkbox(&mut self.saved.share_quests, "Partager aussi la progression des quêtes de mes personnages partagés").changed() { self.save(); }
         }
-        let mut published = self.saved.published.contains(&source.path);
-        let can_publish = published || self.saved.published.len() < crate::group::MAX_CHARACTERS;
+        let key = format!("{}:{}", s.realm, s.guid);
+        let mut published = self.is_published(&source.path, &key);
+        let can_publish = published
+            || self.saved.published.len() + self.elsewhere().len() < crate::group::MAX_CHARACTERS;
         if ui
             .add_enabled(
                 can_publish,
@@ -340,8 +400,11 @@ impl AddonPanel {
             .changed()
         {
             self.saved.published.retain(|p| p != &source.path);
+            self.saved.withdrawn.retain(|k| k != &key);
             if published {
                 self.saved.published.push(source.path.clone());
+            } else {
+                self.withdraw(key);
             }
             self.save();
         }

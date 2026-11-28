@@ -26,6 +26,7 @@ mod persist;
 mod process_tree;
 mod protocol;
 mod remote_images;
+mod screen;
 mod ui_addon;
 mod ui_avatar;
 mod ui_calendar;
@@ -35,6 +36,7 @@ mod ui_extras;
 mod ui_friend;
 mod ui_jukebox;
 mod ui_room;
+mod ui_screen;
 mod ui_roster;
 mod ui_splash;
 mod ui_theme;
@@ -197,6 +199,7 @@ struct App {
     addon_warning_dismissed: bool,
     group: group_sync::GroupSync,
     group_forget_confirm: bool,
+    screen_ui: ui_screen::ScreenUi,
     group_key_draft: String,
     code: String,
     status: String,
@@ -443,6 +446,7 @@ impl App {
             addon_warning_dismissed: false,
             group: group_sync::GroupSync::new(ui_calendar::identity_token()),
             group_forget_confirm: false,
+            screen_ui: Default::default(),
             group_key_draft: String::new(),
             file,
             code,
@@ -745,7 +749,8 @@ impl App {
                 &self.data.settings.name,
             );
             let panel = &self.addon_panel;
-            self.group.tick(|| panel.group_characters());
+            self.group.tick(|| panel.group_choice());
+            self.addon_panel.observe_group_mine(self.group.mine());
             self.craft_panel
                 .workshop
                 .observe_group(self.group.rows(), self.group.revision);
@@ -2103,6 +2108,7 @@ impl eframe::App for App {
                         self.last_cheers = Some(Instant::now());
                     }
                 }
+                self.draw_screen_button(ui);
                 if ui
                     .checkbox(&mut self.ready, "Prêt pour l’aventure")
                     .changed()
@@ -2120,9 +2126,11 @@ impl eframe::App for App {
             if !self.notice.is_empty() {
                 ui.colored_label(GOLD, &self.notice);
             }
+            self.draw_screen_banner(ui);
             self.draw_room_content(ui);
         });
         self.draw_window(ctx);
+        self.draw_screen_windows(ctx);
         self.chat_images.viewer(ctx);
         if let Some(check) = self.render_check.as_mut() {
             check.after(ctx);

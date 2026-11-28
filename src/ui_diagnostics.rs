@@ -225,6 +225,15 @@ impl RenderCheck {
         if (20..26).contains(&self.phase) {
             app.addon_panel.preview_tab(self.phase - 20);
         }
+        if self.phase == 25 {
+            app.addon_panel.preview_elsewhere();
+        }
+        // A friend shares a screen in the populated room only.
+        crate::screen::preview(if self.phase == 1 {
+            app.people.get(1).map(|p| p.id.as_str())
+        } else {
+            None
+        });
         if (26..29).contains(&self.phase) {
             use model::shared_adventures::*;
             let companion = model::Character {

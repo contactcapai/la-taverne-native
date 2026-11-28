@@ -302,7 +302,11 @@ async fn join(State(app): State<Arc<App>>, Json(body): Json<Value>) -> ApiResult
             can_publish: Some(true),
             can_subscribe: Some(true),
             can_publish_data: Some(true),
-            can_publish_sources: vec!["microphone".into(), "screen_share_audio".into()],
+            can_publish_sources: vec![
+                "microphone".into(),
+                "screen_share_audio".into(),
+                "screen_share".into(),
+            ],
             can_update_own_metadata: Some(true),
             ..Default::default()
         })

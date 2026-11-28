@@ -298,6 +298,82 @@ mod tests {
         }
         panic!("Délai dépassé : {kind}")
     }
+    /// Real screen capture, real video track, real media server: a friend receives pictures.
+    /// Both sessions live in this process and share one request, so each shares to the other.
+    #[test]
+    #[ignore = "requires isolated local LiveKit, Rust admission API and a desktop to capture"]
+    fn livekit_loopback_screen_share() {
+        use crate::screen;
+        let address = std::env::var("TAVERNE_SMOKE_API").expect("TAVERNE_SMOKE_API requis");
+        let code = std::env::var("TAVERNE_GROUP_CODE").expect("TAVERNE_GROUP_CODE requis");
+        assert!(
+            address.starts_with("http://127.0.0.1:"),
+            "Test autorisé exclusivement en loopback"
+        );
+        let connect = |name: &str| {
+            let network = Network::connect(
+                &address,
+                &code,
+                Profile {
+                    name: name.into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let _ = wait(&network, "welcome");
+            network
+        };
+        let a = connect("Écran A");
+        let b = connect("Écran B");
+        thread::sleep(Duration::from_secs(2));
+        let targets = screen::targets();
+        println!("cibles : {targets:?}");
+        let target = targets
+            .into_iter()
+            .find(|t| t.kind == screen::Kind::Screen)
+            .expect("au moins un écran à capturer");
+        screen::watch(true, None);
+        screen::start(target, screen::Quality::Smooth);
+        let started = Instant::now();
+        let mut pictures = 0;
+        let mut size = (0, 0);
+        while started.elapsed() < Duration::from_secs(25) && pictures < 20 {
+            let _ = a.poll();
+            let _ = b.poll();
+            let status = screen::status();
+            assert!(status.error.is_empty(), "{}", status.error);
+            if let Some(frame) = screen::take_frame() {
+                assert_eq!(frame.rgba.len(), frame.width * frame.height * 4);
+                // A real picture is not a uniform black rectangle.
+                assert!(frame.rgba.chunks(4).any(|p| p[0] > 24 || p[1] > 24 || p[2] > 24));
+                size = (frame.width, frame.height);
+                pictures += 1;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let status = screen::status();
+        println!(
+            "partage d’écran : {pictures} image(s) reçue(s) en {:.1} s, {} × {}, {} partage(s) distant(s)",
+            started.elapsed().as_secs_f32(),
+            size.0,
+            size.1,
+            status.remotes.len()
+        );
+        assert!(status.sharing && !status.remotes.is_empty());
+        assert!(pictures >= 20, "trop peu d’images reçues : {pictures}");
+        assert!(size.0 <= 1280 && size.1 <= 720 && size.0 >= 320);
+        // Stopping withdraws the track for everyone.
+        screen::stop();
+        let stopped = Instant::now();
+        while stopped.elapsed() < Duration::from_secs(10) && !screen::status().remotes.is_empty() {
+            let _ = a.poll();
+            let _ = b.poll();
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(screen::status().remotes.is_empty(), "le partage est resté affiché");
+        drop(a);
+        drop(b);
+    }
     #[test]
     #[ignore = "requires isolated local LiveKit and Rust admission API"]
     fn livekit_loopback_chat_voice_and_jukebox() {
