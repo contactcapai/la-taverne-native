@@ -12,6 +12,9 @@ Aujourd’hui, La Taverne n’existe que comme application Windows. En déplacem
 sien ou sur un téléphone, Brice ne peut ni parler ni écrire à ses amis. Le besoin est de **rejoindre le même
 salon** depuis un navigateur : voix, fil de discussion, liste des présents.
 
+Second besoin, ajouté le même jour : **voir qui est dans la taverne sans se connecter au vocal**. Un coup
+d’œil avant d’entrer, depuis la page comme depuis l’application.
+
 Ce n’est pas un remplacement du client Windows. Les effets de voix, l’addon, l’Atelier complet et le rôle
 de PC lecteur du jukebox restent dans l’application.
 
@@ -30,6 +33,27 @@ Constats sur le code actuel :
 - Les pistes sont identifiées par leur source : `microphone` pour la voix, `screen_share_audio` pour le
   jukebox, `screen_share` pour le partage d’écran de la 0.7.0.
 - Calendrier et mémoire du groupe sont déjà des routes HTTP (`/v1/calendar`, `/v1/group`).
+
+## Voir qui est là sans entrer
+
+Aujourd’hui, la liste des présents n’est connue qu’une fois dans le salon : elle vient du serveur média.
+Le serveur du groupe sait pourtant déjà la demander (il compte les participants pour la limite de dix,
+fonction `refresh` de [server/api.rs](../server/api.rs)).
+
+Proposition : une route `POST /v1/presence`, protégée par le code du groupe comme les autres, qui renvoie
+pour chaque salon (La Taverne, Le Donjon) le nom, la race et la classe des présents, et qui tient le
+jukebox. Rien de plus : ni micro coupé ou non, ni ce qui se dit.
+
+- **Dans la page web** : la liste s’affiche dès que le code est saisi, avant le bouton « Entrer », et se
+  rafraîchit toutes les trente secondes. On peut la laisser ouverte dans un onglet.
+- **Dans le client Windows** : la même liste sur l’écran d’accueil, tant que l’on n’est pas entré. C’est
+  une petite évolution du client, indépendante de la page.
+- **Consentement** : être dans le salon, c’est déjà être vu de ceux qui ont le code. La route ne montre
+  rien à quelqu’un qui n’a pas le code.
+- **Débit** : une requête toutes les trente secondes par personne qui regarde ; à compter dans le plafond
+  par adresse décrit plus bas.
+
+Cette route peut être livrée seule, avant la page : elle sert aussi au client Windows.
 
 ## Identité : pas de comptes
 
@@ -51,7 +75,8 @@ Chaque tranche est utilisable seule.
 
 | Tranche | Contenu | Effort |
 |---|---|---|
-| **Web 1** | Page d’entrée (code, nom, salon) ; voix dans les deux sens ; liste des présents et qui parle ; fil du salon (lire et écrire, « lever ma chope ») ; écoute du jukebox ; couper le micro, couper l’écoute, volume par compagnon | M à L |
+| **Web 0** | Route `/v1/presence` ; « qui est là » sur l’écran d’accueil du client Windows | S |
+| **Web 1** | Page d’entrée (code, nom, salon) avec « qui est là » avant d’entrer ; voix dans les deux sens ; liste des présents et qui parle ; fil du salon (lire et écrire, « lever ma chope ») ; écoute du jukebox ; couper le micro, couper l’écoute, volume par compagnon | M à L |
 | **Web 2** | Images dans le fil (lire et envoyer) ; regarder un partage d’écran ; partager son écran depuis un ordinateur ; mise en page pour téléphone | M |
 | **Web 3** | Calendrier des sorties (lire, s’inscrire) avec la clé de groupe ; mémoire du groupe en lecture (« qui peut fabriquer quoi ») | M |
 | **Web 4** | Lien ou QR code à usage unique depuis le client Windows ; installation comme application (PWA) ; notifications de rappel | M |
@@ -69,7 +94,9 @@ applique la sienne), raccourci micro global, PC lecteur du jukebox, lecture de l
    page publique, un inconnu qui enchaîne vingt mauvais codes par minute **bloquerait l’entrée de tout le
    monde**. Il faut un compteur par adresse IP en plus du compteur global, et vérifier que la passerelle
    transmet bien l’adresse du visiteur.
-3. **Rien d’autre pour Web 1.** Le jeton, les salons, la limite à dix personnes et les sources autorisées
+3. **Route de présence** `/v1/presence` (voir plus haut), avec ses tests : mauvais code refusé, salons
+   vides, noms bornés.
+4. **Rien d’autre pour Web 1.** Le jeton, les salons, la limite à dix personnes et les sources autorisées
    sont inchangés. Un navigateur compte comme un participant.
 
 ## Choix techniques proposés
@@ -117,4 +144,5 @@ applique la sienne), raccourci micro global, PC lecteur du jukebox, lecture de l
 3. **Téléphone** : mise en page mobile dès Web 1, ou d’abord l’ordinateur portable en déplacement ?
 4. **Adresse** : `…/web/` sur le domaine actuel, ou un sous-domaine plus court à donner aux amis ?
 5. **Ordre** : après le déploiement de la 0.7.0, ou en parallèle ?
-6. **Feu vert pour coder Web 1** (page et changement du serveur, sans déploiement) ?
+6. **Présence** : commencer par Web 0 (route et affichage dans le client Windows), utile tout de suite ?
+7. **Feu vert pour coder Web 1** (page et changement du serveur, sans déploiement) ?
