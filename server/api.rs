@@ -120,6 +120,7 @@ fn routes(app: Arc<App>) -> Router {
         .route("/health", get(health))
         .route("/ready", get(ready))
         .route("/v1/join", post(join))
+        .route("/v1/presence", post(presence))
         .route("/v1/character", post(character))
         .route("/v1/calendar", post(calendar))
         .route(
@@ -247,6 +248,55 @@ async fn ready(State(app): State<Arc<App>>) -> ApiResult {
         .await
         .map_err(|_| error(503, "MEDIA_UNAVAILABLE"))?;
     Ok(Json(json!({"ok":true})))
+}
+fn presence_text(value: &str, max: usize) -> String {
+    value
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(*c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(max)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+/// What the group may know about someone in a room: a name, a race, a class. A participant
+/// can rewrite its own metadata, so everything is bounded and cleaned here.
+fn presence_person(name: &str, metadata: &str) -> Option<Value> {
+    let name = presence_text(name, 32);
+    if name.is_empty() {
+        return None;
+    }
+    let profile: Value = serde_json::from_str(metadata).unwrap_or(Value::Null);
+    let field = |key: &str| presence_text(profile[key].as_str().unwrap_or(""), 64);
+    Some(json!({"name": name, "race": field("race"), "className": field("class_name")}))
+}
+/// Who is in each room, for someone who holds the group code but has not joined the voice.
+async fn presence(State(app): State<Arc<App>>, Json(body): Json<Value>) -> ApiResult {
+    app.authenticate(&body).await?;
+    let existing = app
+        .rooms
+        .list_rooms(ROOMS.iter().map(|s| s.to_string()).collect())
+        .await
+        .map_err(|_| error(503, "MEDIA_UNAVAILABLE"))?;
+    let mut rooms = Vec::new();
+    for (key, room) in [("taverne", ROOMS[0]), ("donjon", ROOMS[1])] {
+        let mut people = Vec::new();
+        if existing.iter().any(|r| r.name == room) {
+            for person in app
+                .rooms
+                .list_participants(room)
+                .await
+                .map_err(|_| error(503, "MEDIA_UNAVAILABLE"))?
+                .into_iter()
+                .take(CAPACITY)
+            {
+                people.extend(presence_person(&person.name, &person.metadata));
+            }
+        }
+        rooms.push(json!({"room": key, "people": people}));
+    }
+    Ok(Json(json!({ "rooms": rooms })))
 }
 async fn join(State(app): State<Arc<App>>, Json(body): Json<Value>) -> ApiResult {
     app.authenticate(&body).await?;
@@ -540,6 +590,34 @@ mod tests {
             characters: CharacterService::new(String::new(), String::new()),
             music: MusicService::from_env(),
         })
+    }
+    #[tokio::test]
+    async fn presence_needs_the_group_code_and_shows_only_bounded_identity() {
+        let app = test_app(&test_file("presence.json"));
+        // The code is checked before the media server is asked anything.
+        let refused = presence(State(app.clone()), Json(json!({"code":"wrong"})))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            presence_person(
+                "Lunéa",
+                r#"{"name":"x","race":"Tauren","class_name":"Druide","player_id":"secret","avatar":"data"}"#
+            ),
+            Some(json!({"name":"Lunéa","race":"Tauren","className":"Druide"}))
+        );
+        // A participant may rewrite its own metadata: nothing unbounded or unreadable goes out.
+        let long = "x".repeat(500);
+        let hostile = format!(r#"{{"race":"{long}","class_name":"a{}b"}}"#, '\u{202e}');
+        let person = presence_person(&long, &hostile).unwrap();
+        assert_eq!(person["name"].as_str().unwrap().len(), 32);
+        assert_eq!(person["race"].as_str().unwrap().len(), 64);
+        assert_eq!(person["className"], "ab");
+        assert_eq!(presence_person("  ", "{}"), None);
+        assert_eq!(
+            presence_person("Groki", "pas du json"),
+            Some(json!({"name":"Groki","race":"","className":""}))
+        );
     }
     fn test_file(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("taverne-api-{}", uuid::Uuid::new_v4()));

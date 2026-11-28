@@ -142,6 +142,8 @@ impl RenderCheck {
             app.identity = "diagnostic-moi".into();
             app.window.clear();
             app.people.clear();
+            // Friends already in the rooms, seen before joining.
+            app.presence.preview();
             return;
         }
         let card = model::Card {

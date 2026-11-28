@@ -22,6 +22,7 @@ mod model;
 mod music;
 mod network;
 mod persist;
+mod presence;
 #[path = "../server/process_tree.rs"]
 mod process_tree;
 mod protocol;
@@ -200,6 +201,7 @@ struct App {
     group: group_sync::GroupSync,
     group_forget_confirm: bool,
     screen_ui: ui_screen::ScreenUi,
+    presence: presence::Presence,
     group_key_draft: String,
     code: String,
     status: String,
@@ -447,6 +449,7 @@ impl App {
             group: group_sync::GroupSync::new(ui_calendar::identity_token()),
             group_forget_confirm: false,
             screen_ui: Default::default(),
+            presence: Default::default(),
             group_key_draft: String::new(),
             file,
             code,
@@ -752,6 +755,12 @@ impl App {
             self.group.tick(|| panel.group_choice());
             self.addon_panel.observe_group_mine(self.group.mine());
             self.craft_panel.group_artisans = self.group.artisans();
+            // Who is already there, as long as the player has not joined.
+            self.presence.tick(
+                &self.character_api,
+                &self.code,
+                self.network.is_none() && self.connecting.is_none(),
+            );
             self.craft_panel
                 .workshop
                 .observe_group(self.group.rows(), self.group.revision);

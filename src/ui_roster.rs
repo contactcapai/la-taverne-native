@@ -34,9 +34,68 @@ impl App {
         );
         if self.people.is_empty() {
             ui.add_space(28.);
+            let here = self.data.settings.room.clone();
+            let (other, other_title) = if here == "donjon" {
+                ("taverne", "À la Taverne")
+            } else {
+                ("donjon", "Au Donjon")
+            };
+            let present = self.presence.people(&here).to_vec();
+            let elsewhere = self.presence.people(other).to_vec();
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("Une place vous attend.").color(GOLD));
-                ui.label(RichText::new("Entrez, le feu est déjà allumé.").color(MUTED));
+                if present.is_empty() {
+                    ui.label(RichText::new("Une place vous attend.").color(GOLD));
+                    ui.label(
+                        RichText::new(if self.presence.known() {
+                            "Personne pour l’instant : soyez le premier autour du feu."
+                        } else {
+                            "Entrez, le feu est déjà allumé."
+                        })
+                        .color(MUTED),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(if present.len() == 1 {
+                            "1 compagnon est déjà là".to_string()
+                        } else {
+                            format!("{} compagnons sont déjà là", present.len())
+                        })
+                        .color(GOLD)
+                        .size(17.),
+                    );
+                    ui.add_space(6.);
+                    for person in &present {
+                        ui.label(RichText::new(&person.name).strong());
+                        let detail = [person.race.as_str(), person.class_name.as_str()]
+                            .into_iter()
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · ");
+                        if !detail.is_empty() {
+                            ui.label(RichText::new(detail).color(MUTED).small());
+                        }
+                        ui.add_space(4.);
+                    }
+                    ui.label(
+                        RichText::new("Vous les voyez sans être entré : ils ne vous entendent pas.")
+                            .color(MUTED)
+                            .small(),
+                    );
+                }
+                if !elsewhere.is_empty() {
+                    ui.add_space(10.);
+                    ui.label(
+                        RichText::new(format!(
+                            "{other_title} : {}",
+                            elsewhere
+                                .iter()
+                                .map(|p| p.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ))
+                        .color(MUTED),
+                    );
+                }
             });
             return;
         }

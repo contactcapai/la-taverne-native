@@ -96,3 +96,19 @@ vraie clé de groupe contre le serveur en service. Le serveur du groupe n’est 
 
 Vérifié par les 202 tests du client (dont le comptage des recettes par métier) et par le mode de
 capture avec des données d’exemple.
+
+## Voir qui est là sans entrer (ajout du 28 novembre 2026)
+
+- **Serveur** : nouvelle route `POST /v1/presence`, protégée par le code du groupe. Elle renvoie pour
+  chaque salon le nom, la race et la classe des présents, et rien d’autre. Les textes sont bornés et
+  nettoyés : un participant peut réécrire ses propres métadonnées.
+- **Client** : tant que l’on n’est pas entré, le panneau « Autour du feu » affiche qui est déjà là, et
+  une ligne pour l’autre salon. Actualisé toutes les trente secondes ; rien n’est demandé une fois dans
+  le salon. Face à un serveur ancien (404), le client reste silencieux et réessaie toutes les trente
+  minutes.
+- C’est la tranche « Web 0 » du cadrage de la Taverne web (branche `docs/cadrage-taverne-web`) : la
+  même route servira à la page.
+
+Vérifié : 204 tests du client, 28 tests du serveur ; essai réel sur les serveurs locaux (salons vides,
+mauvais code refusé en 401, deux participants listés avec race et classe) ; capture de l’écran d’accueil
+avec des données d’exemple. Non vérifié sur le serveur en service, qui n’est pas redéployé.
