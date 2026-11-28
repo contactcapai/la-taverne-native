@@ -28,6 +28,58 @@ pub struct GroupRow {
     pub recipe: addon::Recipe,
 }
 
+/// One published character, as the artisans page shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Artisan {
+    pub name: String,
+    /// The friend's name; empty for the player's own characters.
+    pub player: String,
+    /// Published by the player from another PC.
+    pub own: bool,
+    pub class_name: String,
+    pub level: u32,
+    pub captured_at: i64,
+    /// Name, rank, maximum rank, number of recipes recorded.
+    pub professions: Vec<(String, u32, u32, usize)>,
+}
+
+/// Friends' characters, and the player's own ones that have no snapshot on this PC.
+pub fn artisans(group: &Group, me: &str, local: &BTreeSet<String>) -> Vec<Artisan> {
+    let mut found = vec![];
+    for member in &group.members {
+        let own = member.actor == me;
+        for character in &member.characters {
+            if own && local.contains(&character.key) {
+                continue;
+            }
+            let mut professions: Vec<_> = character
+                .professions
+                .iter()
+                .map(|p| {
+                    let recipes = character
+                        .recipes
+                        .iter()
+                        .filter(|r| r.profession == p.name)
+                        .count();
+                    (p.name.clone(), p.rank, p.max_rank, recipes)
+                })
+                .collect();
+            professions.sort_by(|a, b| b.1.cmp(&a.1));
+            found.push(Artisan {
+                name: character.name.clone(),
+                player: if own { String::new() } else { member.player.clone() },
+                own,
+                class_name: character.class_name.clone(),
+                level: character.level,
+                captured_at: character.captured_at,
+                professions,
+            });
+        }
+    }
+    found.sort_by(|a, b| (a.own, &a.player, &a.name).cmp(&(b.own, &b.player, &b.name)));
+    found
+}
+
 /// What this PC wants in the player's entry.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Choice {
@@ -92,6 +144,7 @@ pub struct GroupSync {
     local: BTreeSet<String>,
     /// The player's own entry as the server holds it.
     mine: Arc<Vec<Character>>,
+    artisans: Arc<Vec<Artisan>>,
 }
 
 fn fingerprint(characters: &[Character]) -> u64 {
@@ -230,6 +283,7 @@ impl GroupSync {
             listed: false,
             local: BTreeSet::new(),
             mine: Arc::new(vec![]),
+            artisans: Arc::new(vec![]),
         };
         this.rebuild();
         this
@@ -240,6 +294,10 @@ impl GroupSync {
     pub fn rows(&self) -> Arc<Vec<GroupRow>> {
         Arc::clone(&self.rows)
     }
+    /// Published characters for the artisans page.
+    pub fn artisans(&self) -> Arc<Vec<Artisan>> {
+        Arc::clone(&self.artisans)
+    }
     /// The player's own published characters, wherever they were published from.
     pub fn mine(&self) -> Arc<Vec<Character>> {
         Arc::clone(&self.mine)
@@ -247,6 +305,7 @@ impl GroupSync {
     fn rebuild(&mut self) {
         let me = self.me();
         self.rows = Arc::new(rows(&self.group, &me, &self.local));
+        self.artisans = Arc::new(artisans(&self.group, &me, &self.local));
         self.mine = Arc::new(
             self.group
                 .members
@@ -567,6 +626,19 @@ mod tests {
                 .count(),
             3
         );
+        // The artisans page lists the same characters, with recipes counted per profession.
+        let mut with_profession = group.clone();
+        with_profession.members[1].characters[0].professions = vec![group::Profession {
+            name: "Couture".into(),
+            rank: 120,
+            max_rank: 150,
+        }];
+        let listed = artisans(&with_profession, &me, &BTreeSet::from(["a".to_string()]));
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().all(|a| !a.own && a.player == "Lunéa"));
+        assert_eq!(listed[0].professions, [("Couture".to_string(), 120, 150, 2)]);
+        let everywhere = artisans(&with_profession, &me, &BTreeSet::new());
+        assert_eq!(everywhere.iter().filter(|a| a.own).count(), 1);
         // The player's own character has a snapshot on this PC: only friends are listed.
         let rows = rows(&group, &me, &BTreeSet::from(["a".to_string()]));
         assert_eq!(rows.len(), 3);

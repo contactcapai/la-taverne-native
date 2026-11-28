@@ -751,6 +751,7 @@ impl App {
             let panel = &self.addon_panel;
             self.group.tick(|| panel.group_choice());
             self.addon_panel.observe_group_mine(self.group.mine());
+            self.craft_panel.group_artisans = self.group.artisans();
             self.craft_panel
                 .workshop
                 .observe_group(self.group.rows(), self.group.revision);

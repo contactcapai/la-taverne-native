@@ -228,6 +228,33 @@ impl RenderCheck {
         if self.phase == 25 {
             app.addon_panel.preview_elsewhere();
         }
+        if self.phase == 34 {
+            use crate::group_sync::Artisan;
+            let at = chrono::Utc::now().timestamp();
+            app.craft_panel.group_artisans = std::sync::Arc::new(vec![
+                Artisan {
+                    name: "Mulgor".into(),
+                    player: "Lunéa".into(),
+                    own: false,
+                    class_name: "Druide".into(),
+                    level: 31,
+                    captured_at: at - 3 * 86400,
+                    professions: vec![
+                        ("Alchimie".into(), 150, 150, 34),
+                        ("Herboristerie".into(), 145, 225, 0),
+                    ],
+                },
+                Artisan {
+                    name: "Thalya Brumelune".into(),
+                    player: String::new(),
+                    own: true,
+                    class_name: "Chasseur".into(),
+                    level: 42,
+                    captured_at: at - 7200,
+                    professions: vec![("Travail du cuir".into(), 210, 225, 18)],
+                },
+            ]);
+        }
         // A friend shares a screen in the populated room only.
         crate::screen::preview(if self.phase == 1 {
             app.people.get(1).map(|p| p.id.as_str())

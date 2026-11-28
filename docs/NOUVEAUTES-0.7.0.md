@@ -83,3 +83,16 @@ disparaissaient pour tout le groupe.
 fenêtre de WoW en jeu, la fenêtre séparée sur un second écran, et le retour des personnages avec une
 vraie clé de groupe contre le serveur en service. Le serveur du groupe n’est pas redéployé et le client
 0.7.0 n’est pas publié.
+
+## Ergonomie (ajout du 28 novembre 2026)
+
+- **Atelier → Artisans** : nouvelle section « Mémoire du groupe » listant chaque personnage publié
+  (ceux des compagnons, et les vôtres venant d’un autre PC) avec classe, niveau, âge du relevé, et
+  pour chaque métier le rang, une jauge et le nombre de recettes relevées.
+- Même page : accords corrigés (« 1 métier · 1 recette apprise ») et date lisible (« fiche reçue il y
+  a 20 j ») au lieu de l’horodatage brut.
+- **Mon personnage**, sans personnage sélectionné : un encadré explique quoi faire et mène à la vue
+  d’ensemble, au lieu d’une ligne isolée.
+
+Vérifié par les 202 tests du client (dont le comptage des recettes par métier) et par le mode de
+capture avec des données d’exemple.

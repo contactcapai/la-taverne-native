@@ -324,7 +324,21 @@ impl AddonPanel {
             .find(|s| self.selected.as_ref() == Some(&s.path))
             .cloned();
         let Some(source) = source else {
-            ui.label("Sélectionnez un personnage dans le menu de gauche.");
+            panel().show(ui, |ui| {
+                if self.saved.sources.is_empty() {
+                    ui.strong("Aucun personnage relevé sur ce PC");
+                    ui.label("Installez l’addon La Taverne, lancez WoW une fois, puis connectez votre dossier de jeu : vos personnages apparaissent ici avec leur équipement, leurs sacs et leurs métiers.");
+                    if ui.button("Commencer : Tous mes personnages").clicked() {
+                        self.view.page = 0;
+                    }
+                } else {
+                    ui.strong("Choisissez un personnage");
+                    ui.label("Cliquez sur un personnage dans la liste de gauche, ou revenez à la vue d’ensemble.");
+                    if ui.button("Voir tous mes personnages").clicked() {
+                        self.view.page = 0;
+                    }
+                }
+            });
             return None;
         };
         let Some(s) = &source.snapshot else {
