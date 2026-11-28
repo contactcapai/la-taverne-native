@@ -65,3 +65,21 @@ disparaissaient pour tout le groupe.
 - Un jeu en plein écran exclusif peut donner une image noire : utiliser le mode fenêtré plein écran.
 - Retirer un personnage sur un PC alors qu’il reste coché sur un autre PC allumé : cet autre PC le
   republie. Il faut le décocher là où il est coché.
+
+## Vérifications faites (28 novembre 2026, sur le portable)
+
+- Client : `cargo test --release --bin la-taverne-native` — 202 réussis, 0 échec, 7 ignorés.
+- Serveur : `cargo test --release --bin taverne-api` — 27 réussis, 0 échec, 3 ignorés (le test du
+  calendrier exige que le dossier `server/runtime/addon-check` existe ; il manque sur un dépôt neuf).
+- **Essai réel du partage d’écran** (`network::tests::livekit_loopback_screen_share`, serveur média
+  LiveKit 1.13.11 et API d’admission lancés en local) : capture d’un vrai écran, piste vidéo publiée,
+  20 images 1280 × 720 reçues en 1,8 s par l’autre participant, arrêt du partage constaté chez lui.
+- Non-régression en réel sur le même serveur local : voix, chat et jukebox
+  (`livekit_loopback_chat_voice_and_jukebox`), mémoire du groupe (`group_live_local`).
+- Mode de capture (35 vues) : visionneuse du partage et cartes « Retrouvés dans la mémoire du groupe »
+  affichées avec des données d’exemple.
+
+**Non vérifié.** Le partage d’écran entre deux PC par Internet (débit réel, pare-feu), le partage d’une
+fenêtre de WoW en jeu, la fenêtre séparée sur un second écran, et le retour des personnages avec une
+vraie clé de groupe contre le serveur en service. Le serveur du groupe n’est pas redéployé et le client
+0.7.0 n’est pas publié.
