@@ -141,3 +141,19 @@ la sauvegarde, puis `docker compose up -d --no-deps native-api native-gateway`.
 
 **Non vérifié.** Aucun client 0.7.0 n’a encore partagé son écran ni lu la présence sur le serveur en
 service. Le client 0.7.0 n’est pas publié sur le canal de mise à jour.
+
+### Serveur vocal : la vidéo n’était pas autorisée (29 novembre 2026, après essai de Brice)
+
+Premier essai réel du partage d’écran : la piste était publiée sans erreur côté client, mais l’autre
+participant ne recevait rien. Journal du serveur média : « no negotiated codecs for track, track will be
+ignored ». Sa configuration (`deploy/runtime/livekit.json`, hors dépôt) limitait `room.enabled_codecs` à
+`audio/opus`, réglage d’origine d’un serveur purement vocal.
+
+- Ajouté : `video/vp8`, `video/h264`, `video/rtx`. Copie de l’ancienne configuration :
+  `backups/livekit.json.avant-video-20261129T123518Z`. Serveur média redémarré (coupure du salon de
+  quelques secondes, retour automatique des clients).
+- **Leçon :** le serveur d’essai local (`server/livekit-isolated.example.yaml`) n’a pas cette restriction,
+  d’où un essai local réussi et un échec en service. Avant de dire « prêt », comparer la configuration
+  d’essai à celle du serveur en service.
+- **Défaut du client à corriger :** il affiche « EN DIRECT » dès que l’envoi est accepté, même si le
+  serveur ignore la piste.
