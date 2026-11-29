@@ -298,6 +298,48 @@ mod tests {
         }
         panic!("Délai dépassé : {kind}")
     }
+    /// Joins the group's real server with the code this PC already remembers, then leaves.
+    /// Says whether the media connection itself works; the code is never printed.
+    #[test]
+    #[ignore = "joins the real group server with the code saved on this PC"]
+    fn service_join_smoke() {
+        let address = std::env::var("TAVERNE_SERVICE_API").expect("TAVERNE_SERVICE_API requis");
+        assert!(address.starts_with("https://"));
+        let code = crate::credentials::load()
+            .expect("coffre Windows illisible")
+            .expect("aucun code du groupe mémorisé sur ce PC");
+        let started = Instant::now();
+        let network = Network::connect(
+            &address,
+            &code,
+            Profile {
+                name: "Essai technique".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let until = Instant::now() + Duration::from_secs(25);
+        let mut outcome = "aucune réponse en 25 s".to_string();
+        'wait: while Instant::now() < until {
+            for message in network.poll() {
+                match message {
+                    ServerMessage::Welcome { participants, .. } => {
+                        outcome = format!("ENTRÉ, {} présent(s)", participants.len());
+                        break 'wait;
+                    }
+                    ServerMessage::Disconnected { reason } => {
+                        outcome = format!("ÉCHEC : {reason}");
+                        break 'wait;
+                    }
+                    _ => {}
+                }
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        println!("essai d’entrée : {outcome} ({:.1} s)", started.elapsed().as_secs_f32());
+        drop(network);
+        assert!(outcome.starts_with("ENTRÉ"), "{outcome}");
+    }
     /// Real screen capture, real video track, real media server: a friend receives pictures.
     /// Both sessions live in this process and share one request, so each shares to the other.
     #[test]

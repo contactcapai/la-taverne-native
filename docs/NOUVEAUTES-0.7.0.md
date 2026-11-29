@@ -157,3 +157,23 @@ ignored ». Sa configuration (`deploy/runtime/livekit.json`, hors dépôt) limit
   d’essai à celle du serveur en service.
 - **Défaut du client à corriger :** il affiche « EN DIRECT » dès que l’envoi est accepté, même si le
   serveur ignore la piste.
+
+### Panne du salon après redémarrage du serveur vocal (29 novembre 2026) — rétablie
+
+Après le redémarrage du serveur média, plus personne ne pouvait entrer : « Délai de connexion média
+dépassé » au bout de 15 s, admission acceptée, aucune erreur dans les journaux. Remettre l’ancienne
+configuration n’a rien changé : la cause était le redémarrage, pas l’ajout de la vidéo.
+
+- **Cause probable (cohérente avec les observations, non prouvée par une capture réseau).** Le conteneur
+  média est branché sur deux réseaux Docker (`backend`, par où arrive la voix publiée sur l’hôte, et le
+  réseau du proxy). Au redémarrage, l’ordre des interfaces s’était inversé (`eth0` = réseau du proxy).
+  LiveKit associe son adresse publique (`node_ip`) à la première interface : il annonçait donc la mauvaise.
+- **Correctif.** `rtc.ips.includes: ["172.16.2.0/24"]` dans `runtime/livekit.json` : le média n’écoute
+  plus que sur le réseau `backend`. Les formats vidéo sont remis dans le même redémarrage.
+- **Vérifié.** Essai d’entrée réel (`network::tests::service_join_smoke`, code du groupe lu dans le coffre
+  Windows, jamais affiché) : échec avant, « ENTRÉ » en 0,6 s après.
+- **Réserve.** Au redémarrage qui a réussi, l’ordre des interfaces était aussi revenu « à l’endroit ». Le
+  réglage n’a donc pas encore été éprouvé avec l’ordre inversé. Si le sous-réseau `backend` change (réseau
+  Docker recréé), cette ligne est à adapter.
+- **Leçon.** « Le média n’est pas touché » était une précaution fondée : tout redémarrage de ce conteneur
+  pouvait déclencher la panne. Après un redémarrage du média, lancer `service_join_smoke` avant de conclure.
