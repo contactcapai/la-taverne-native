@@ -51,6 +51,20 @@ pub struct CraftPanel {
     total: usize,
     pub message: String,
     errors: Vec<String>,
+    /// Characters published in the group memory, friends' and the player's from another PC.
+    pub group_artisans: Arc<Vec<crate::group_sync::Artisan>>,
+}
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count > 1 { many } else { one })
+}
+/// "il y a 3 j" from a moment in seconds.
+fn ago(at: i64) -> String {
+    let minutes = (chrono::Utc::now().timestamp() - at).max(0) / 60;
+    match minutes {
+        0..=59 => "il y a moins d’une heure".into(),
+        60..=1439 => format!("il y a {} h", minutes / 60),
+        _ => format!("il y a {} j", minutes / 1440),
+    }
 }
 fn array(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or(&[])
@@ -447,16 +461,78 @@ impl CraftPanel {
                         .flat_map(|p| array(&p["tiers"]).iter())
                         .map(|t| array(&t["recipes"]).len())
                         .sum();
+                    let when = age(data, card)
+                        .map(|ms| format!(" · fiche reçue {}", ago(ms / 1000)))
+                        .unwrap_or_default();
                     ui.colored_label(
                         MUTED,
                         format!(
-                            "{} métiers · {known} recettes apprises · {}",
-                            skills.len(),
-                            received(data, card)
+                            "{} · {}{when}",
+                            plural(skills.len(), "métier", "métiers"),
+                            plural(known, "recette apprise", "recettes apprises"),
                         ),
                     );
                 } else {
                     ui.colored_label(MUTED, "Métiers non chargés");
+                }
+            });
+            ui.add_space(4.);
+        }
+        ui.add_space(12.);
+        ui.label(
+            egui::RichText::new("Mémoire du groupe")
+                .size(18.)
+                .color(GOLD),
+        );
+        ui.small("Les personnages publiés par vos compagnons, visibles même quand ils sont hors ligne. Leurs recettes sont dans Artisanat.");
+        ui.add_space(6.);
+        if self.group_artisans.is_empty() {
+            ui.colored_label(MUTED, "Personne n’a encore publié de personnage. Pour publier les vôtres : Mon personnage → sa fiche → « Publier ce personnage dans la mémoire du groupe ».");
+        }
+        for artisan in self.group_artisans.iter() {
+            crate::atelier_style::card_frame().show(ui, |ui| {
+                ui.set_width((ui.available_width() - 1.).max(200.));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new(&artisan.name)
+                            .size(17.)
+                            .color(crate::atelier_style::TEXT),
+                    );
+                    if artisan.own {
+                        crate::atelier_style::status(ui, "Vous · autre PC", GOLD);
+                    } else {
+                        ui.small(format!("Personnage de {}", artisan.player));
+                    }
+                });
+                ui.colored_label(
+                    MUTED,
+                    format!(
+                        "{} · niveau {} · relevé {}",
+                        artisan.class_name,
+                        artisan.level,
+                        ago(artisan.captured_at)
+                    ),
+                );
+                if artisan.professions.is_empty() {
+                    ui.small("Aucun métier relevé.");
+                }
+                for (name, rank, max, recipes) in &artisan.professions {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::ProgressBar::new(*rank as f32 / (*max).max(1) as f32)
+                                .desired_width(150.)
+                                .desired_height(12.)
+                                .fill(crate::atelier_style::MINT.gamma_multiply(0.6)),
+                        );
+                        ui.label(format!(
+                            "{name} {rank}/{max} · {}",
+                            if *recipes == 0 {
+                                "recettes non relevées".to_string()
+                            } else {
+                                plural(*recipes, "recette", "recettes")
+                            }
+                        ));
+                    });
                 }
             });
             ui.add_space(4.);

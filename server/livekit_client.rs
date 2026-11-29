@@ -2,13 +2,16 @@
 use crate::protocol::Participant as NativeParticipant;
 use crate::protocol::*;
 use futures_util::StreamExt;
+use crate::screen;
 use livekit::{
-    options::{AudioEncoding, TrackPublishOptions},
+    options::{AudioEncoding, TrackPublishOptions, VideoCodec, VideoEncoding},
     prelude::*,
     webrtc::{
         audio_frame::AudioFrame,
         audio_source::{native::NativeAudioSource, AudioSourceOptions, RtcAudioSource},
         audio_stream::native::NativeAudioStream,
+        video_source::{native::NativeVideoSource, RtcVideoSource, VideoResolution},
+        video_stream::native::NativeVideoStream,
     },
 };
 use std::{
@@ -98,7 +101,158 @@ fn assemble(
     None
 }
 
+/// The player's own screen share: its track and the flag that stops the capture.
+struct Share {
+    track: LocalVideoTrack,
+    stop: std::sync::Arc<AtomicBool>,
+    sound: Option<LocalAudioTrack>,
+}
+impl Drop for Share {
+    fn drop(&mut self) {
+        // However the session ends, the capture thread must not outlive it.
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+async fn end_share(room: &Room, share: &mut Option<Share>) {
+    if let Some(share) = share.take() {
+        share.stop.store(true, Ordering::Relaxed);
+        if let Some(sound) = &share.sound {
+            let _ = room.local_participant().unpublish_track(&sound.sid()).await;
+        }
+        let _ = room
+            .local_participant()
+            .unpublish_track(&share.track.sid())
+            .await;
+    }
+    screen::set_sharing(false);
+}
+/// The sound that goes with the picture. The share goes on without it when it fails.
+async fn begin_sound(
+    room: &Room,
+    target: &screen::Target,
+    stop: std::sync::Arc<AtomicBool>,
+) -> Result<LocalAudioTrack, String> {
+    let scope = crate::screen_audio::scope(match target.kind {
+        screen::Kind::Window => Some(target.id),
+        screen::Kind::Screen => None,
+    })
+    .ok_or("le son de La Taverne elle-même n’est jamais renvoyé")?;
+    let source = NativeAudioSource::new(
+        AudioSourceOptions {
+            echo_cancellation: false,
+            noise_suppression: false,
+            auto_gain_control: false,
+        },
+        SAMPLE_RATE,
+        2,
+        100,
+    );
+    let (packets, mut received) = tokio::sync::mpsc::channel::<Vec<i16>>(64);
+    crate::screen_audio::capture(scope, stop, move |samples| {
+        // A busy network must not make the sound pile up: the oldest wait is dropped.
+        let _ = packets.try_send(samples);
+    })?;
+    let track = LocalAudioTrack::create_audio_track(
+        crate::screen_audio::TRACK,
+        RtcAudioSource::Native(source.clone()),
+    );
+    room.local_participant()
+        .publish_track(
+            LocalTrack::Audio(track.clone()),
+            TrackPublishOptions {
+                source: TrackSource::ScreenshareAudio,
+                dtx: false,
+                audio_encoding: Some(AudioEncoding {
+                    max_bitrate: 128_000,
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    tokio::spawn(async move {
+        // Ends by itself when the capture stops.
+        while let Some(samples) = received.recv().await {
+            let frame = AudioFrame {
+                samples_per_channel: (samples.len() / 2) as u32,
+                data: samples.into(),
+                sample_rate: SAMPLE_RATE,
+                num_channels: 2,
+            };
+            if source.capture_frame(&frame).await.is_err() {
+                break;
+            }
+        }
+    });
+    Ok(track)
+}
+async fn begin_share(
+    room: &Room,
+    target: screen::Target,
+    quality: screen::Quality,
+    with_sound: bool,
+) -> Result<Share, String> {
+    let (width, height, rate, bitrate) = quality.limits();
+    let source = NativeVideoSource::new(VideoResolution { width, height }, true);
+    let track =
+        LocalVideoTrack::create_video_track("taverne-ecran", RtcVideoSource::Native(source.clone()));
+    room.local_participant()
+        .publish_track(
+            LocalTrack::Video(track.clone()),
+            TrackPublishOptions {
+                source: TrackSource::Screenshare,
+                video_codec: VideoCodec::VP8,
+                simulcast: false,
+                video_encoding: Some(VideoEncoding {
+                    max_bitrate: bitrate,
+                    max_framerate: rate as f64,
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|e| {
+            let text = e.to_string().to_lowercase();
+            if text.contains("permission") || text.contains("not allowed") || text.contains("denied")
+            {
+                "Le serveur du groupe n’autorise pas encore le partage d’écran : il doit être mis à jour.".to_string()
+            } else {
+                format!("Partage d’écran impossible : {e}")
+            }
+        })?;
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    if let Err(error) = screen::capture(target.clone(), quality, source, stop.clone()) {
+        let _ = room.local_participant().unpublish_track(&track.sid()).await;
+        return Err(format!("Capture d’écran impossible : {error}"));
+    }
+    let sound = if with_sound {
+        match begin_sound(room, &target, stop.clone()).await {
+            Ok(sound) => Some(sound),
+            Err(error) => {
+                screen::warn(&format!("Votre écran est partagé sans le son : {error}."));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    Ok(Share { track, stop, sound })
+}
 pub async fn run(
+    address: &str,
+    code: &str,
+    profile: Profile,
+    commands: Receiver<ClientMessage>,
+    events: &SyncSender<ServerMessage>,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    screen::reset();
+    let result = session(address, code, profile, commands, events, stop).await;
+    // Whatever ended the session, the capture stops and the viewer closes.
+    screen::reset();
+    result
+}
+async fn session(
     address: &str,
     code: &str,
     mut profile: Profile,
@@ -222,9 +376,36 @@ pub async fn run(
     let mut rates: HashMap<String, (Instant, u32)> = HashMap::new();
     let mut event_limits: HashMap<String, EventLimits> = HashMap::new();
     let mut tick = tokio::time::interval(Duration::from_millis(2));
+    let mut share: Option<Share> = None;
+    // The request already in place when the session starts is not this session's.
+    let mut share_generation = screen::wanted().0;
+    let mut share_check = Instant::now();
+    // Screens shared by friends: publication, owner, and whether pictures are requested.
+    // The last flag tells the picture from the sound that goes with it.
+    let mut screens: HashMap<String, (RemoteTrackPublication, String, bool, bool)> = HashMap::new();
     while !stop.load(Ordering::Relaxed) {
         tokio::select! {
          _=tick.tick()=>{
+          if share_check.elapsed()>=Duration::from_millis(150){
+            share_check=Instant::now();
+            let (generation,wanted)=screen::wanted();
+            if generation!=share_generation&&!reconnecting{
+              share_generation=generation;
+              end_share(&room,&mut share).await;
+              if let Some((target,quality,sound))=wanted{
+                match begin_share(&room,target,quality,sound).await{
+                  Ok(started)=>{screen::set_sharing(true);screen::set_sound(started.sound.is_some());share=Some(started);}
+                  Err(error)=>{screen::fail(&error);share_generation=screen::wanted().0;}
+                }
+              }
+            }
+            // A capture that stopped by itself (window closed) withdrew the request: handled above.
+            // Only ask the server for the pictures the player is looking at.
+            for (publication,who,enabled,_) in screens.values_mut(){
+              let wanted=screen::watched(who);
+              if wanted!=*enabled{*enabled=wanted;publication.set_enabled(wanted);}
+            }
+          }
           for _ in 0..16{let Ok(command)=commands.try_recv()else{break};match command{
            ClientMessage::Leave=>{room.close().await.map_err(|e|e.to_string())?;return Ok(())},
            ClientMessage::Audio{samples,..}=>if !reconnecting&&!profile.muted&&samples.len()==AUDIO_SAMPLES{let f=AudioFrame{data:samples.into(),sample_rate:SAMPLE_RATE,num_channels:1,samples_per_channel:AUDIO_SAMPLES as u32};voice.capture_frame(&f).await.map_err(|e|e.to_string())?;},
@@ -243,9 +424,28 @@ pub async fn run(
          event=incoming.recv()=>{let Some(event)=event else{break};match event{
           RoomEvent::ParticipantConnected(p)=>{roster.insert(p.identity().to_string(),person(&p,&profile.room));let _=events.try_send(ServerMessage::Roster{participants:roster.values().cloned().collect()});},
           RoomEvent::ParticipantActive(_)=>{publish(&room,&ClientMessage::Profile{profile:profile.clone()}).await?;if music.host==id{publish(&room,&ClientMessage::Jukebox{state:music.clone()}).await?;}},
-          RoomEvent::ParticipantDisconnected(p)=>{let gone=p.identity().to_string();roster.remove(&gone);rates.remove(&gone);fragments.remove(&gone);event_limits.remove(&gone);if music.host==gone{music.host.clear();music.current=None;music.paused=true;let _=events.try_send(ServerMessage::Jukebox{state:music.clone()});}let _=events.try_send(ServerMessage::Roster{participants:roster.values().cloned().collect()});},
+          RoomEvent::ParticipantDisconnected(p)=>{let gone=p.identity().to_string();screens.retain(|_,(_,who,..)|who!=&gone);screen::remote_stopped(&gone);roster.remove(&gone);rates.remove(&gone);fragments.remove(&gone);event_limits.remove(&gone);if music.host==gone{music.host.clear();music.current=None;music.paused=true;let _=events.try_send(ServerMessage::Jukebox{state:music.clone()});}let _=events.try_send(ServerMessage::Roster{participants:roster.values().cloned().collect()});},
+          RoomEvent::TrackSubscribed{track:RemoteTrack::Audio(t),publication,participant} if publication.name()==crate::screen_audio::TRACK=>{
+            // Sound of a shared screen: only asked for while the player looks at that screen.
+            let key=publication.sid().to_string();let who=participant.identity().to_string();
+            screen::sound_started(&who);
+            let enabled=screen::watched(&who);
+            publication.set_enabled(enabled);
+            screens.insert(key.clone(),(publication,who.clone(),enabled,false));
+            let mut stream=NativeAudioStream::new(t.rtc_track(),SAMPLE_RATE as i32,2);
+            readers.insert(key,tokio::spawn(async move{while let Some(frame)=stream.next().await{screen::receive_audio(&who,&frame.data);}}));
+          },
           RoomEvent::TrackSubscribed{track:RemoteTrack::Audio(t),publication,participant}=>{let key=publication.sid().to_string();let who=participant.identity().to_string();let is_music=publication.source()==TrackSource::ScreenshareAudio;let tx=events.clone();let mut stream=NativeAudioStream::new(t.rtc_track(),SAMPLE_RATE as i32,if is_music{2}else{1});readers.insert(key,tokio::spawn(async move{let mut sequence=0;while let Some(frame)=stream.next().await{sequence+=1;let samples=frame.data.to_vec();let message=if is_music{ServerMessage::MusicAudio{sender:who.clone(),samples,sequence}}else{ServerMessage::Audio{sender:who.clone(),samples,sequence}};let _=tx.try_send(message);}}));},
-          RoomEvent::TrackUnsubscribed{publication,..}=>{if let Some(task)=readers.remove(&publication.sid().to_string()){task.abort();}},
+          RoomEvent::TrackSubscribed{track:RemoteTrack::Video(t),publication,participant}=>if publication.source()==TrackSource::Screenshare{
+            let key=publication.sid().to_string();let who=participant.identity().to_string();
+            screen::remote_started(&who);
+            let enabled=screen::watched(&who);
+            publication.set_enabled(enabled);
+            screens.insert(key.clone(),(publication,who.clone(),enabled,true));
+            let mut stream=NativeVideoStream::new(t.rtc_track());
+            readers.insert(key,tokio::spawn(async move{while let Some(frame)=stream.next().await{screen::receive(&who,&frame);}}));
+          },
+          RoomEvent::TrackUnsubscribed{publication,..}=>{let key=publication.sid().to_string();if let Some(task)=readers.remove(&key){task.abort();}if let Some((_,who,_,picture))=screens.remove(&key){if picture{screen::remote_stopped(&who);}else{screen::sound_stopped(&who);}}},
           RoomEvent::DataReceived{payload,topic,participant:Some(p),..}=>if topic.as_deref()==Some(TOPIC)&&payload.len()<=12_018{let sender=p.identity().to_string();let rate=rates.entry(sender.clone()).or_insert((Instant::now(),0));if rate.0.elapsed()>Duration::from_secs(1){*rate=(Instant::now(),0)}rate.1+=1;if rate.1>40{continue}let Some(payload)=assemble(&payload,&sender,&mut fragments)else{continue};if let Ok(m)=serde_json::from_slice::<ClientMessage>(&payload){match m{
            ClientMessage::Profile{profile:p}=>if p.validate()&&p.room==profile.room{roster.insert(sender.clone(),NativeParticipant{id:sender,profile:p});let _=events.try_send(ServerMessage::Roster{participants:roster.values().cloned().collect()});},
            ClientMessage::Jukebox{state}=>if state.queue.len()<=QUEUE_LIMIT&&state.host==sender&&(music.host.is_empty()||music.host==sender&&state.revision>=music.revision||sender<music.host){music=state;let _=events.try_send(ServerMessage::Jukebox{state:music.clone()});},
@@ -273,6 +473,7 @@ pub async fn run(
     for (_, reader) in readers {
         reader.abort();
     }
+    end_share(&room, &mut share).await;
     let _ = room.close().await;
     Ok(())
 }

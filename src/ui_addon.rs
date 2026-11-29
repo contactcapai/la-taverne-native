@@ -63,6 +63,10 @@ struct Saved {
     /// Characters published in the group memory (kept on the group server, visible offline).
     #[serde(default)]
     published: Vec<PathBuf>,
+    /// Keys of characters the player explicitly withdrew from the group memory. A character
+    /// published from another PC stays published until it is listed here.
+    #[serde(default)]
+    withdrawn: Vec<String>,
     #[serde(default)]
     shared: Vec<PathBuf>,
     #[serde(default)]
@@ -115,6 +119,8 @@ fn relevant_quest(s: &Snapshot, q: &addon::Quest) -> bool {
 pub struct AddonPanel {
     cached_snapshots: Arc<[Snapshot]>,
     snapshots_revision: u64,
+    /// The player's own entry in the group memory, as the server holds it.
+    group_mine: Arc<Vec<crate::group::Character>>,
     installation: Option<mpsc::Receiver<Result<PathBuf, String>>>,
     install_status: String,
     /// Folder of the installation in progress, and of one waiting for the game to close.
@@ -180,6 +186,7 @@ impl Default for AddonPanel {
         Self {
             cached_snapshots,
             snapshots_revision: 1,
+            group_mine: Arc::default(),
             installation: None,
             install_status: String::new(),
             install_folder: None,
@@ -218,6 +225,43 @@ impl AddonPanel {
             error: String::new(),
         }];
         self.rebuild_snapshot_cache();
+    }
+    /// Render checks only: one character published from another PC.
+    pub fn preview_elsewhere(&mut self) {
+        use crate::group::{Character, Profession, Recipe};
+        let at = chrono::Utc::now().timestamp() - 7200;
+        self.group_mine = Arc::new(vec![Character {
+            key: "Forever:demo-autre-pc".into(),
+            name: "Thalya Brumelune".into(),
+            realm: "Forever".into(),
+            level: 42,
+            race: "Troll".into(),
+            class_name: "Chasseur".into(),
+            faction: "Horde".into(),
+            captured_at: at,
+            main: false,
+            professions: vec![
+                Profession {
+                    name: "Travail du cuir".into(),
+                    rank: 210,
+                    max_rank: 225,
+                },
+                Profession {
+                    name: "Dépeçage".into(),
+                    rank: 225,
+                    max_rank: 225,
+                },
+            ],
+            recipes: (1..=18)
+                .map(|id| Recipe {
+                    id,
+                    name: format!("Recette {id}"),
+                    profession: "Travail du cuir".into(),
+                    item_id: 0,
+                    captured_at: at,
+                })
+                .collect(),
+        }]);
     }
     pub fn snapshots(&self) -> Arc<[Snapshot]> {
         Arc::clone(&self.cached_snapshots)
@@ -352,9 +396,59 @@ impl AddonPanel {
         }
     }
     pub fn unpublish_all(&mut self) {
-        if !self.saved.published.is_empty() {
+        // Also withdraw what another PC published: the request to the server may fail.
+        let kept: Vec<String> = self.group_mine.iter().map(|c| c.key.clone()).collect();
+        if !self.saved.published.is_empty() || !kept.is_empty() {
             self.saved.published.clear();
+            for key in kept {
+                self.withdraw(key);
+            }
             self.save();
+        }
+    }
+    fn withdraw(&mut self, key: String) {
+        self.saved.withdrawn.retain(|k| k != &key);
+        self.saved.withdrawn.push(key);
+        // Bounded: only the most recent decisions matter.
+        let extra = self.saved.withdrawn.len().saturating_sub(64);
+        self.saved.withdrawn.drain(..extra);
+    }
+    /// What the server holds for this player; drives the cards of characters that have no
+    /// snapshot on this PC.
+    pub fn observe_group_mine(&mut self, mine: Arc<Vec<crate::group::Character>>) {
+        if !Arc::ptr_eq(&self.group_mine, &mine) {
+            self.group_mine = mine;
+        }
+    }
+    fn local_keys(&self) -> std::collections::BTreeSet<String> {
+        self.saved
+            .sources
+            .iter()
+            .filter_map(|source| source.snapshot.as_ref())
+            .map(|s| format!("{}:{}", s.realm, s.guid))
+            .collect()
+    }
+    /// The player's published characters that have no snapshot on this PC.
+    fn elsewhere(&self) -> Vec<crate::group::Character> {
+        let local = self.local_keys();
+        self.group_mine
+            .iter()
+            .filter(|c| !local.contains(&c.key) && !self.saved.withdrawn.contains(&c.key))
+            .cloned()
+            .collect()
+    }
+    /// Whether this character is in the group memory, from this PC or another one.
+    fn is_published(&self, path: &std::path::Path, key: &str) -> bool {
+        self.saved.published.iter().any(|p| p == path)
+            || (self.group_mine.iter().any(|c| c.key == key)
+                && !self.saved.withdrawn.iter().any(|k| k == key))
+    }
+    /// Everything the group memory needs from this PC.
+    pub fn group_choice(&self) -> crate::group_sync::Choice {
+        crate::group_sync::Choice {
+            ticked: self.group_characters(),
+            local: self.local_keys(),
+            withdrawn: self.saved.withdrawn.iter().cloned().collect(),
         }
     }
     pub fn shared_adventures(&self) -> Vec<crate::model::shared_adventures::SharedAdventure> {
@@ -827,6 +921,7 @@ mod tests {
         let mut panel = AddonPanel {
             cached_snapshots: vec![sample()].into(),
             snapshots_revision: 1,
+            group_mine: Arc::default(),
             installation: None,
             install_status: String::new(),
             install_folder: None,
@@ -847,6 +942,7 @@ mod tests {
                     error: String::new(),
                 }],
                 published: vec![],
+                withdrawn: vec![],
                 automatic: false,
             },
             worker: None,
@@ -905,6 +1001,7 @@ mod tests {
         let mut panel = AddonPanel {
             cached_snapshots: Arc::default(),
             snapshots_revision: 1,
+            group_mine: Arc::default(),
             installation: None,
             install_status: String::new(),
             install_folder: None,
@@ -933,6 +1030,7 @@ mod tests {
                     },
                 ],
                 published: vec![],
+                withdrawn: vec![],
                 automatic: false,
             },
             worker: None,
@@ -974,6 +1072,7 @@ mod tests {
         let mut panel = AddonPanel {
             cached_snapshots: Arc::default(),
             snapshots_revision: 1,
+            group_mine: Arc::default(),
             installation: None,
             install_status: String::new(),
             install_folder: None,
@@ -997,6 +1096,7 @@ mod tests {
                     error: String::new(),
                 }],
                 published: vec![],
+                withdrawn: vec![],
                 automatic: false,
             },
             worker: Some(rx),

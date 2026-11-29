@@ -142,6 +142,8 @@ impl RenderCheck {
             app.identity = "diagnostic-moi".into();
             app.window.clear();
             app.people.clear();
+            // Friends already in the rooms, seen before joining.
+            app.presence.preview();
             return;
         }
         let card = model::Card {
@@ -224,6 +226,49 @@ impl RenderCheck {
         .into();
         if (20..26).contains(&self.phase) {
             app.addon_panel.preview_tab(self.phase - 20);
+        }
+        if self.phase == 25 {
+            app.addon_panel.preview_elsewhere();
+        }
+        if self.phase == 34 {
+            use crate::group_sync::Artisan;
+            let at = chrono::Utc::now().timestamp();
+            app.craft_panel.group_artisans = std::sync::Arc::new(vec![
+                Artisan {
+                    name: "Mulgor".into(),
+                    player: "Lunéa".into(),
+                    own: false,
+                    class_name: "Druide".into(),
+                    level: 31,
+                    captured_at: at - 3 * 86400,
+                    professions: vec![
+                        ("Alchimie".into(), 150, 150, 34),
+                        ("Herboristerie".into(), 145, 225, 0),
+                    ],
+                },
+                Artisan {
+                    name: "Thalya Brumelune".into(),
+                    player: String::new(),
+                    own: true,
+                    class_name: "Chasseur".into(),
+                    level: 42,
+                    captured_at: at - 7200,
+                    professions: vec![("Travail du cuir".into(), 210, 225, 18)],
+                },
+            ]);
+        }
+        // A friend shares a screen in the populated room only.
+        crate::screen::preview(if self.phase == 1 {
+            app.people.get(1).map(|p| p.id.as_str())
+        } else {
+            None
+        });
+        if self.phase == 1 && std::env::var_os("TAVERNE_NATIVE_RENDER_VIEWER").is_some() {
+            if let Some(id) = app.people.get(1).map(|p| p.id.clone()) {
+                if !app.screen_watching(&id) {
+                    app.screen_toggle(&id);
+                }
+            }
         }
         if (26..29).contains(&self.phase) {
             use model::shared_adventures::*;

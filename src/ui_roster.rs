@@ -34,12 +34,72 @@ impl App {
         );
         if self.people.is_empty() {
             ui.add_space(28.);
+            let here = self.data.settings.room.clone();
+            let (other, other_title) = if here == "donjon" {
+                ("taverne", "À la Taverne")
+            } else {
+                ("donjon", "Au Donjon")
+            };
+            let present = self.presence.people(&here).to_vec();
+            let elsewhere = self.presence.people(other).to_vec();
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("Une place vous attend.").color(GOLD));
-                ui.label(RichText::new("Entrez, le feu est déjà allumé.").color(MUTED));
+                if present.is_empty() {
+                    ui.label(RichText::new("Une place vous attend.").color(GOLD));
+                    ui.label(
+                        RichText::new(if self.presence.known() {
+                            "Personne pour l’instant : soyez le premier autour du feu."
+                        } else {
+                            "Entrez, le feu est déjà allumé."
+                        })
+                        .color(MUTED),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(if present.len() == 1 {
+                            "1 compagnon est déjà là".to_string()
+                        } else {
+                            format!("{} compagnons sont déjà là", present.len())
+                        })
+                        .color(GOLD)
+                        .size(17.),
+                    );
+                    ui.add_space(6.);
+                    for person in &present {
+                        ui.label(RichText::new(&person.name).strong());
+                        let detail = [person.race.as_str(), person.class_name.as_str()]
+                            .into_iter()
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · ");
+                        if !detail.is_empty() {
+                            ui.label(RichText::new(detail).color(MUTED).small());
+                        }
+                        ui.add_space(4.);
+                    }
+                    ui.label(
+                        RichText::new("Vous les voyez sans être entré : ils ne vous entendent pas.")
+                            .color(MUTED)
+                            .small(),
+                    );
+                }
+                if !elsewhere.is_empty() {
+                    ui.add_space(10.);
+                    ui.label(
+                        RichText::new(format!(
+                            "{other_title} : {}",
+                            elsewhere
+                                .iter()
+                                .map(|p| p.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ))
+                        .color(MUTED),
+                    );
+                }
             });
             return;
         }
+        let screen_status = crate::screen::status();
         let count = self.people.len().min(10);
         let (columns, rows, side) = roster_layout(ui.available_size(), count);
         ui.add_space(8.);
@@ -179,6 +239,69 @@ impl App {
                 );
                 ui.painter()
                     .circle_stroke(dot, 4., Stroke::new(1., Color32::from_rgb(13, 27, 31)));
+            }
+            // A companion who shares a screen carries a badge: the screen opens on request only.
+            let shares = if own {
+                screen_status.sharing
+            } else {
+                screen_status.remotes.iter().any(|id| id == &person.id)
+            };
+            if shares {
+                let watching = !own && self.screen_watching(&person.id);
+                let live = Color32::from_rgb(226, 96, 84);
+                let label = if own {
+                    "● EN DIRECT"
+                } else if watching {
+                    "● MASQUER"
+                } else {
+                    "● VOIR L’ÉCRAN"
+                };
+                let galley = ui.painter().layout_no_wrap(
+                    label.into(),
+                    egui::FontId::proportional(if side < 110. { 9.5 } else { 11. }),
+                    Color32::WHITE,
+                );
+                let badge = Rect::from_min_size(
+                    portrait.left_top() + egui::vec2(5., 5.),
+                    galley.size() + egui::vec2(12., 6.),
+                );
+                let badge_response = (!own).then(|| {
+                    ui.interact(
+                        badge,
+                        ui.id().with((&person.id, "screen-badge")),
+                        egui::Sense::click(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(if watching {
+                        "Masquer son écran"
+                    } else {
+                        "Regarder son écran"
+                    })
+                });
+                let hovered = badge_response.as_ref().is_some_and(|r| r.hovered());
+                ui.painter().rect_filled(
+                    badge,
+                    9.,
+                    if watching || hovered {
+                        live
+                    } else {
+                        Color32::from_rgba_unmultiplied(13, 27, 31, 230)
+                    },
+                );
+                ui.painter().rect_stroke(
+                    badge,
+                    9.,
+                    Stroke::new(1., live),
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter().galley(
+                    badge.min + egui::vec2(6., 3.),
+                    galley,
+                    Color32::WHITE,
+                );
+                if badge_response.is_some_and(|r| r.clicked()) {
+                    self.screen_toggle(&person.id);
+                }
             }
             let response = response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)

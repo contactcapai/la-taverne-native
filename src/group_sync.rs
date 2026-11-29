@@ -6,6 +6,7 @@ use crate::{
     model,
 };
 use std::{
+    collections::BTreeSet,
     hash::{Hash, Hasher},
     io::Read,
     sync::{mpsc, Arc},
@@ -25,6 +26,92 @@ pub struct GroupRow {
     pub key: String,
     pub owner: String,
     pub recipe: addon::Recipe,
+}
+
+/// One published character, as the artisans page shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Artisan {
+    pub name: String,
+    /// The friend's name; empty for the player's own characters.
+    pub player: String,
+    /// Published by the player from another PC.
+    pub own: bool,
+    pub class_name: String,
+    pub level: u32,
+    pub captured_at: i64,
+    /// Name, rank, maximum rank, number of recipes recorded.
+    pub professions: Vec<(String, u32, u32, usize)>,
+}
+
+/// Friends' characters, and the player's own ones that have no snapshot on this PC.
+pub fn artisans(group: &Group, me: &str, local: &BTreeSet<String>) -> Vec<Artisan> {
+    let mut found = vec![];
+    for member in &group.members {
+        let own = member.actor == me;
+        for character in &member.characters {
+            if own && local.contains(&character.key) {
+                continue;
+            }
+            let mut professions: Vec<_> = character
+                .professions
+                .iter()
+                .map(|p| {
+                    let recipes = character
+                        .recipes
+                        .iter()
+                        .filter(|r| r.profession == p.name)
+                        .count();
+                    (p.name.clone(), p.rank, p.max_rank, recipes)
+                })
+                .collect();
+            professions.sort_by(|a, b| b.1.cmp(&a.1));
+            found.push(Artisan {
+                name: character.name.clone(),
+                player: if own { String::new() } else { member.player.clone() },
+                own,
+                class_name: character.class_name.clone(),
+                level: character.level,
+                captured_at: character.captured_at,
+                professions,
+            });
+        }
+    }
+    found.sort_by(|a, b| (a.own, &a.player, &a.name).cmp(&(b.own, &b.player, &b.name)));
+    found
+}
+
+/// What this PC wants in the player's entry.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Choice {
+    /// Characters ticked on this PC, built from its own snapshots.
+    pub ticked: Vec<Character>,
+    /// Keys of every character that has a snapshot on this PC, ticked or not.
+    pub local: BTreeSet<String>,
+    /// Keys the player explicitly withdrew from the group memory.
+    pub withdrawn: BTreeSet<String>,
+}
+
+/// The entry to publish: what is ticked here, plus what the player published from another PC
+/// and never withdrew. Without this, a second PC with no snapshot would erase the entry.
+pub fn merged(choice: &Choice, mine: &[Character]) -> Vec<Character> {
+    let mut entry: Vec<Character> = choice
+        .ticked
+        .iter()
+        .map(|local| {
+            // The other PC may hold a more recent capture of the same character.
+            mine.iter()
+                .find(|kept| kept.key == local.key && kept.captured_at > local.captured_at)
+                .unwrap_or(local)
+                .clone()
+        })
+        .collect();
+    for kept in mine {
+        if !choice.withdrawn.contains(&kept.key) && !entry.iter().any(|c| c.key == kept.key) {
+            entry.push(kept.clone());
+        }
+    }
+    entry.truncate(group::MAX_CHARACTERS);
+    entry
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -50,6 +137,14 @@ pub struct GroupSync {
     /// Bumped whenever `rows` changes, so the workshop knows when to rebuild.
     pub revision: u64,
     rows: Arc<Vec<GroupRow>>,
+    /// The server answered during this session: only then is the player's entry known, and
+    /// only then may it be replaced.
+    listed: bool,
+    /// Keys of the characters that have a snapshot on this PC.
+    local: BTreeSet<String>,
+    /// The player's own entry as the server holds it.
+    mine: Arc<Vec<Character>>,
+    artisans: Arc<Vec<Artisan>>,
 }
 
 fn fingerprint(characters: &[Character]) -> u64 {
@@ -69,16 +164,25 @@ fn must_publish(desired: &[Character], sent: Option<u64>, server_has_me: bool) -
     sent != Some(fingerprint(desired))
 }
 
-/// Recipes published by everyone but `me`, one row per character and recipe.
-pub fn rows(group: &Group, me: &str) -> Vec<GroupRow> {
+/// Recipes published by friends, and by the player from another PC (characters with no
+/// snapshot here, listed in `local`): one row per character and recipe.
+pub fn rows(group: &Group, me: &str, local: &BTreeSet<String>) -> Vec<GroupRow> {
     let mut rows = vec![];
-    for member in group.members.iter().filter(|m| m.actor != me) {
+    for member in &group.members {
+        let own = member.actor == me;
         let short: String = member.actor.chars().take(12).collect();
         for character in &member.characters {
+            if own && local.contains(&character.key) {
+                continue;
+            }
             for recipe in &character.recipes {
                 rows.push(GroupRow {
                     key: format!("group:{short}:{}:{}", character.key, recipe.id),
-                    owner: format!("{} ({})", character.name, member.player),
+                    owner: if own {
+                        format!("{} (vous · autre PC)", character.name)
+                    } else {
+                        format!("{} ({})", character.name, member.player)
+                    },
                     recipe: addon::Recipe {
                         id: recipe.id,
                         name: recipe.name.clone(),
@@ -176,6 +280,10 @@ impl GroupSync {
             sent: None,
             revision: 0,
             rows: Arc::new(vec![]),
+            listed: false,
+            local: BTreeSet::new(),
+            mine: Arc::new(vec![]),
+            artisans: Arc::new(vec![]),
         };
         this.rebuild();
         this
@@ -186,8 +294,26 @@ impl GroupSync {
     pub fn rows(&self) -> Arc<Vec<GroupRow>> {
         Arc::clone(&self.rows)
     }
+    /// Published characters for the artisans page.
+    pub fn artisans(&self) -> Arc<Vec<Artisan>> {
+        Arc::clone(&self.artisans)
+    }
+    /// The player's own published characters, wherever they were published from.
+    pub fn mine(&self) -> Arc<Vec<Character>> {
+        Arc::clone(&self.mine)
+    }
     fn rebuild(&mut self) {
-        self.rows = Arc::new(rows(&self.group, &self.me()));
+        let me = self.me();
+        self.rows = Arc::new(rows(&self.group, &me, &self.local));
+        self.artisans = Arc::new(artisans(&self.group, &me, &self.local));
+        self.mine = Arc::new(
+            self.group
+                .members
+                .iter()
+                .find(|m| m.actor == me)
+                .map(|m| m.characters.clone())
+                .unwrap_or_default(),
+        );
         self.revision = self.revision.wrapping_add(1);
     }
     pub fn configure(&mut self, api: &str, code: &str, player: &str) {
@@ -199,6 +325,7 @@ impl GroupSync {
             }
             self.worker = None;
             self.sent = None;
+            self.listed = false;
             self.status.clear();
             self.next_list = Instant::now() + Duration::from_secs(2);
         }
@@ -268,6 +395,7 @@ impl GroupSync {
         let now = Instant::now();
         match result {
             Ok(reply) => {
+                self.listed = true;
                 if let Reply::Full(group) = reply {
                     if let Ok(bytes) = serde_json::to_vec(&group) {
                         let _ = model::write_bytes(&model::data_dir().join(CACHE_FILE), &bytes);
@@ -311,9 +439,9 @@ impl GroupSync {
     pub fn token(&self) -> &str {
         &self.token
     }
-    /// Called on every application tick. `desired` gives the characters the player chose to
-    /// publish; it is only evaluated when a publication may be due, at most every few seconds.
-    pub fn tick(&mut self, desired: impl FnOnce() -> Vec<Character>) {
+    /// Called on every application tick. `choice` gives what this PC wants published; it is
+    /// only evaluated when a publication may be due, at most every few seconds.
+    pub fn tick(&mut self, choice: impl FnOnce() -> Choice) {
         self.poll();
         if !self.ready() || self.worker.is_some() {
             return;
@@ -322,10 +450,16 @@ impl GroupSync {
         if now >= self.next_publish {
             // Look again in a few seconds at the earliest: building the entry is not free.
             self.next_publish = now + Duration::from_secs(5);
-            let desired = desired();
-            let me = self.me();
-            let server_has_me = self.group.members.iter().any(|m| m.actor == me);
-            if must_publish(&desired, self.sent, server_has_me) {
+            let choice = choice();
+            if choice.local != self.local {
+                self.local = choice.local.clone();
+                self.rebuild();
+            }
+            // Never replace the entry before the server said what it holds: characters
+            // published from another PC would be lost.
+            let desired = merged(&choice, &self.mine);
+            let server_has_me = !self.mine.is_empty();
+            if self.listed && must_publish(&desired, self.sent, server_has_me) {
                 let print = fingerprint(&desired);
                 self.send(
                     Action::Publish {
@@ -403,6 +537,66 @@ mod tests {
     }
 
     #[test]
+    fn a_second_pc_keeps_what_the_first_one_published() {
+        let server = vec![character("a", 3), character("b", 1)];
+        // New PC, nothing imported: the entry is kept whole instead of being erased.
+        assert_eq!(merged(&Choice::default(), &server), server);
+        // A character only known here is added to those published elsewhere.
+        let here = Choice {
+            ticked: vec![character("c", 2)],
+            local: BTreeSet::from(["c".to_string()]),
+            ..Default::default()
+        };
+        let keys = |entry: Vec<Character>| entry.into_iter().map(|c| c.key).collect::<Vec<_>>();
+        assert_eq!(keys(merged(&here, &server)), ["c", "a", "b"]);
+        // Withdrawing is explicit, and only removes that character.
+        let withdrawn = Choice {
+            withdrawn: BTreeSet::from(["a".to_string()]),
+            ..Default::default()
+        };
+        assert_eq!(keys(merged(&withdrawn, &server)), ["b"]);
+        // Same character on both PCs: the most recent capture wins, in both directions.
+        let mut older = character("a", 1);
+        older.captured_at -= 100;
+        let stale = Choice {
+            ticked: vec![older],
+            ..Default::default()
+        };
+        assert_eq!(merged(&stale, &server)[0].recipes.len(), 3);
+        let mut newer = character("a", 5);
+        newer.captured_at += 100;
+        let fresh = Choice {
+            ticked: vec![newer],
+            ..Default::default()
+        };
+        assert_eq!(merged(&fresh, &server)[0].recipes.len(), 5);
+        // Never more than the server accepts.
+        let many: Vec<_> = (0..12).map(|i| character(&format!("k{i}"), 1)).collect();
+        assert_eq!(
+            merged(&Choice::default(), &many).len(),
+            group::MAX_CHARACTERS
+        );
+    }
+
+    #[test]
+    fn nothing_is_published_before_the_server_answered() {
+        let choice = || Choice {
+            ticked: vec![character("a", 1)],
+            ..Default::default()
+        };
+        let mut sync = GroupSync::new(uuid::Uuid::new_v4().to_string());
+        sync.configure("http://127.0.0.1:9", "code", "Brice");
+        sync.next_publish = Instant::now();
+        sync.next_list = Instant::now() + Duration::from_secs(60);
+        sync.tick(choice);
+        assert!(sync.worker.is_none(), "no request before the first answer");
+        sync.listed = true;
+        sync.next_publish = Instant::now();
+        sync.tick(choice);
+        assert!(sync.worker.is_some());
+    }
+
+    #[test]
     fn rows_list_friends_recipes_and_never_the_players_own() {
         let me = "moi".to_string();
         let group = Group {
@@ -422,7 +616,31 @@ mod tests {
                 },
             ],
         };
-        let rows = rows(&group, &me);
+        // On a PC without that snapshot, the player's own recipes come back from the group.
+        let elsewhere = rows(&group, &me, &BTreeSet::new());
+        assert_eq!(elsewhere.len(), 6);
+        assert_eq!(
+            elsewhere
+                .iter()
+                .filter(|r| r.owner == "Perso a (vous · autre PC)")
+                .count(),
+            3
+        );
+        // The artisans page lists the same characters, with recipes counted per profession.
+        let mut with_profession = group.clone();
+        with_profession.members[1].characters[0].professions = vec![group::Profession {
+            name: "Couture".into(),
+            rank: 120,
+            max_rank: 150,
+        }];
+        let listed = artisans(&with_profession, &me, &BTreeSet::from(["a".to_string()]));
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().all(|a| !a.own && a.player == "Lunéa"));
+        assert_eq!(listed[0].professions, [("Couture".to_string(), 120, 150, 2)]);
+        let everywhere = artisans(&with_profession, &me, &BTreeSet::new());
+        assert_eq!(everywhere.iter().filter(|a| a.own).count(), 1);
+        // The player's own character has a snapshot on this PC: only friends are listed.
+        let rows = rows(&group, &me, &BTreeSet::from(["a".to_string()]));
         assert_eq!(rows.len(), 3);
         assert!(rows.iter().all(|r| r.owner.ends_with("(Lunéa)")));
         assert_eq!(rows[0].key, "group:abcdefghijkl:b:1");
@@ -467,7 +685,7 @@ mod tests {
             panic!("full group expected")
         };
         let friend_actor = crate::adventures::actor(&friend).unwrap();
-        let listed = rows(&seen, &friend_actor);
+        let listed = rows(&seen, &friend_actor, &BTreeSet::new());
         assert_eq!(listed.iter().filter(|r| r.owner.ends_with("(Brice)")).count(), 40);
         assert_eq!(
             post(&api, &code, &friend, "Ami", &Action::List { known: seen.revision }),
