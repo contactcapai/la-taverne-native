@@ -112,3 +112,32 @@ capture avec des données d’exemple.
 Vérifié : 204 tests du client, 28 tests du serveur ; essai réel sur les serveurs locaux (salons vides,
 mauvais code refusé en 401, deux participants listés avec race et classe) ; capture de l’écran d’accueil
 avec des données d’exemple. Non vérifié sur le serveur en service, qui n’est pas redéployé.
+
+## Déploiement du serveur — 29 novembre 2026
+
+Fait depuis le portable, compte `deploy` du serveur de l’association, à la demande de Brice.
+
+- Sauvegarde avant bascule : `backups/avant-0.7.0-20261129T105027Z.tgz` (sources, configuration,
+  réglages, état), sur le serveur.
+- Seul `server/api.rs` change (les sources du serveur étaient identiques à `main`). Image
+  `la-taverne-native-api:native-20261129-r1`, construite sur le serveur ; les 28 tests passent pendant
+  la construction, sous Linux.
+- Essai de l’image dans un conteneur jetable sans réseau avant bascule : santé, mauvais code refusé sur
+  présence, calendrier et groupe.
+- Bascule : API et passerelle recréées, bonne santé en quelques secondes. **Le serveur média n’a pas été
+  redémarré.**
+- Vérifié de l’extérieur : `/ready` et `/health` à 200 ; `/v1/presence` répond 401 à un mauvais code (404
+  auparavant) ; calendrier et admission inchangés ; canal de mise à jour inchangé (0.6.0).
+
+**Défaut trouvé et corrigé en service : la mémoire du groupe refusait les vraies fiches.** La passerelle
+nginx placée devant l’API limitait toutes les requêtes à 4 Ko, alors que la route du groupe en accepte
+512 Ko. Une fiche avec quelques dizaines de recettes était rejetée (413) avant d’atteindre l’API. La
+configuration de la passerelle (`deploy/config/nginx.conf`, hors dépôt) a désormais une règle propre à
+`/v1/group` : 512 Ko ; les autres routes restent à 4 Ko. Vérifié de l’extérieur : 10 Ko acceptés sur le
+groupe, toujours refusés sur le calendrier ; 600 Ko refusés sur le groupe.
+
+Retour arrière : remettre `RELEASE=native-20261114-r1` dans `.env`, restaurer `config/nginx.conf` depuis
+la sauvegarde, puis `docker compose up -d --no-deps native-api native-gateway`.
+
+**Non vérifié.** Aucun client 0.7.0 n’a encore partagé son écran ni lu la présence sur le serveur en
+service. Le client 0.7.0 n’est pas publié sur le canal de mise à jour.
