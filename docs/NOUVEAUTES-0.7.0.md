@@ -19,7 +19,7 @@ changement de la règle de publication dans la mémoire du groupe).
   vignette de celui qui partage, et une ligne « X partage son écran » avec **Regarder / Masquer** au-dessus.
   Un clic ouvre la visionneuse ; **Fenêtre séparée** la détache pour un second écran. Quand le partage
   s’arrête, la visionneuse se ferme. (Premier essai réel, 29 novembre : l’ouverture automatique surprenait.)
-- Seule l’image est envoyée, jamais le son du PC. Le curseur est visible.
+- Le son accompagne l’image si la case « Partager aussi le son » est cochée (voir plus bas). Le curseur est visible.
 - Tant que personne ne regarde, le client demande au serveur de ne pas lui envoyer les images : un
   partage ne coûte du débit qu’à ceux qui le regardent.
 - La voix n’emprunte pas le même chemin : les images ne passent pas par la file des messages du salon.
@@ -179,3 +179,21 @@ configuration n’a rien changé : la cause était le redémarrage, pas l’ajou
   Docker recréé), cette ligne est à adapter.
 - **Leçon.** « Le média n’est pas touché » était une précaution fondée : tout redémarrage de ce conteneur
   pouvait déclencher la panne. Après un redémarrage du média, lancer `service_join_smoke` avant de conclure.
+
+## Son du partage d’écran (29 novembre 2026, demande de Brice)
+
+- Celui qui partage coche « Partager aussi le son » (coché par défaut). Une fenêtre partagée
+  envoie le son de cette application seulement ; un écran entier envoie tout le son du PC,
+  sauf celui de La Taverne : les voix des compagnons ne leur reviennent donc pas en écho.
+- Celui qui regarde règle ce son dans la visionneuse : bouton « Couper le son » et curseur de
+  0 à 150 %. Ce réglage ne touche ni les voix ni le jukebox, et ne vaut que chez lui.
+- Le son n’est demandé au serveur que pendant qu’on regarde l’écran, comme l’image.
+- Technique : capture Windows par application (`src/screen_audio.rs`, Windows 10 version 2004
+  ou plus récent), piste « taverne-ecran-son » à 128 kb/s. Si la capture échoue, l’image part
+  seule et un message le dit. Partager la fenêtre de La Taverne n’envoie jamais de son.
+- Aucun changement côté serveur : la source audio était déjà autorisée.
+- Un client 0.6.0 ignore cette piste (il ne joue que celle de l’hôte du jukebox).
+- Vérifié : 205 tests ; essai réel en local, deux sessions, image et son du PC reçus.
+  Non vérifié : l’écoute à l’oreille et le décalage entre l’image et le son.
+- Limite pour l’essai à deux fenêtres sur le même PC : partager un écran entier capte aussi
+  le son de l’autre fenêtre de La Taverne (boucle). Partager une fenêtre pour cet essai.

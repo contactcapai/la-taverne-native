@@ -263,6 +263,13 @@ impl RenderCheck {
         } else {
             None
         });
+        if self.phase == 1 && std::env::var_os("TAVERNE_NATIVE_RENDER_VIEWER").is_some() {
+            if let Some(id) = app.people.get(1).map(|p| p.id.clone()) {
+                if !app.screen_watching(&id) {
+                    app.screen_toggle(&id);
+                }
+            }
+        }
         if (26..29).contains(&self.phase) {
             use model::shared_adventures::*;
             let companion = model::Character {

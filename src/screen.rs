@@ -14,6 +14,7 @@ use livekit::webrtc::{
     video_source::native::NativeVideoSource,
 };
 use std::{
+    collections::VecDeque,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, MutexGuard,
@@ -73,11 +74,18 @@ pub struct Status {
     pub remotes: Vec<String>,
     /// Size of the last picture received, to lay out the viewer before it is drawn.
     pub size: Option<(usize, usize)>,
+    /// The player's own share is sent with its sound.
+    pub sound: bool,
+    /// Friends whose shared screen comes with sound.
+    pub sounds: Vec<String>,
 }
+
+/// At most 400 ms of received sound waits for the loudspeakers.
+const SOUND_LIMIT: usize = 48_000 * 2 * 2 / 5;
 
 #[derive(Default)]
 struct Shared {
-    wanted: Option<(Target, Quality)>,
+    wanted: Option<(Target, Quality, bool)>,
     /// Changes whenever `wanted` does, so the session notices a new request.
     generation: u64,
     sharing: bool,
@@ -88,6 +96,10 @@ struct Shared {
     watching: bool,
     frame: Option<Frame>,
     size: Option<(usize, usize)>,
+    sound: bool,
+    sounds: Vec<String>,
+    /// Sound of the screen being watched, left and right interleaved.
+    audio: VecDeque<f32>,
 }
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 fn with<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
@@ -98,9 +110,9 @@ fn with<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
 
 // ---- Interface side ----
 
-pub fn start(target: Target, quality: Quality) {
+pub fn start(target: Target, quality: Quality, sound: bool) {
     with(|s| {
-        s.wanted = Some((target, quality));
+        s.wanted = Some((target, quality, sound));
         s.generation += 1;
         s.error.clear();
     })
@@ -114,11 +126,13 @@ pub fn stop() {
 }
 pub fn status() -> Status {
     with(|s| Status {
-        wanted: s.wanted.as_ref().map(|(target, _)| target.clone()),
+        wanted: s.wanted.as_ref().map(|(target, ..)| target.clone()),
         sharing: s.sharing,
         error: s.error.clone(),
         remotes: s.remotes.clone(),
         size: s.size,
+        sound: s.sound,
+        sounds: s.sounds.clone(),
     })
 }
 pub fn clear_error() {
@@ -128,12 +142,19 @@ pub fn clear_error() {
 pub fn take_frame() -> Option<Frame> {
     with(|s| s.frame.take())
 }
+/// The sound received since the last call, left and right interleaved at 48 kHz.
+pub fn take_audio() -> Vec<f32> {
+    with(|s| s.audio.drain(..).collect())
+}
 /// Whether the player looks at a shared screen, and whose. Nothing is decoded otherwise.
 pub fn watch(watching: bool, who: Option<String>) {
     with(|s| {
         if s.selected != who {
             s.frame = None;
             s.size = None;
+        }
+        if s.selected != who || !watching {
+            s.audio.clear();
         }
         s.watching = watching;
         s.selected = who;
@@ -174,6 +195,7 @@ pub fn preview(who: Option<&str>) {
     with(|s| {
         let Some(who) = who else {
             s.remotes.clear();
+            s.sounds.clear();
             s.frame = None;
             s.size = None;
             s.selected = None;
@@ -183,6 +205,7 @@ pub fn preview(who: Option<&str>) {
             return;
         }
         s.remotes = vec![who.into()];
+        s.sounds = vec![who.into()];
         s.selected = Some(who.into());
         let (width, height) = (640usize, 360usize);
         let mut rgba = Vec::with_capacity(width * height * 4);
@@ -208,11 +231,48 @@ pub fn preview(who: Option<&str>) {
 // ---- Session side ----
 
 /// Generation and current request.
-pub fn wanted() -> (u64, Option<(Target, Quality)>) {
+pub fn wanted() -> (u64, Option<(Target, Quality, bool)>) {
     with(|s| (s.generation, s.wanted.clone()))
 }
 pub fn set_sharing(sharing: bool) {
-    with(|s| s.sharing = sharing)
+    with(|s| {
+        s.sharing = sharing;
+        if !sharing {
+            s.sound = false;
+        }
+    })
+}
+/// The player's share goes out with its sound.
+pub fn set_sound(sound: bool) {
+    with(|s| s.sound = sound)
+}
+/// Something went wrong without ending the share: say so.
+pub fn warn(message: &str) {
+    with(|s| s.error = message.into())
+}
+pub fn sound_started(who: &str) {
+    with(|s| {
+        if !s.sounds.iter().any(|r| r == who) {
+            s.sounds.push(who.into());
+        }
+    })
+}
+pub fn sound_stopped(who: &str) {
+    with(|s| s.sounds.retain(|r| r != who))
+}
+/// Sound of a friend's screen, kept only while the player looks at that screen.
+pub fn receive_audio(who: &str, samples: &[i16]) {
+    if !watched(who) {
+        return;
+    }
+    with(|s| {
+        s.audio
+            .extend(samples.iter().map(|sample| *sample as f32 / 32768.));
+        if s.audio.len() > SOUND_LIMIT {
+            let late = s.audio.len() - SOUND_LIMIT;
+            s.audio.drain(..late + late % 2);
+        }
+    })
 }
 /// The share could not start or was interrupted: say why and forget the request.
 pub fn fail(message: &str) {
@@ -234,6 +294,7 @@ pub fn remote_started(who: &str) {
 pub fn remote_stopped(who: &str) {
     with(|s| {
         s.remotes.retain(|r| r != who);
+        s.sounds.retain(|r| r != who);
         if s.selected.as_deref() == Some(who) || s.remotes.is_empty() {
             s.selected = None;
             s.frame = None;
@@ -408,6 +469,31 @@ pub fn capture(
 mod tests {
     use super::*;
 
+    #[test]
+    fn sound_is_kept_only_for_the_screen_being_watched_and_stays_bounded() {
+        reset();
+        remote_started("ami");
+        sound_started("ami");
+        receive_audio("ami", &[16384; 960]);
+        assert!(take_audio().is_empty(), "nobody looks: nothing is kept");
+        watch(true, Some("ami".into()));
+        receive_audio("autre", &[16384; 960]);
+        assert!(take_audio().is_empty());
+        receive_audio("ami", &[16384, -16384]);
+        assert_eq!(take_audio(), vec![0.5, -0.5]);
+        for _ in 0..100 {
+            receive_audio("ami", &[1; 960]);
+        }
+        let kept = take_audio();
+        assert!(kept.len() <= SOUND_LIMIT && kept.len() % 2 == 0);
+        receive_audio("ami", &[1; 960]);
+        watch(false, None);
+        assert!(take_audio().is_empty(), "closing the viewer drops what was waiting");
+        assert_eq!(status().sounds, vec!["ami".to_string()]);
+        remote_stopped("ami");
+        assert!(status().sounds.is_empty());
+        reset();
+    }
     #[test]
     fn pictures_keep_their_proportions_within_the_limits() {
         assert_eq!(fit(1280, 720, 1280, 720), (1280, 720));

@@ -5,7 +5,6 @@ use std::time::Duration;
 
 const LIVE: egui::Color32 = egui::Color32::from_rgb(226, 96, 84);
 
-#[derive(Default)]
 pub(crate) struct ScreenUi {
     picker: bool,
     targets: Vec<screen::Target>,
@@ -15,7 +14,33 @@ pub(crate) struct ScreenUi {
     texture: Option<egui::TextureHandle>,
     /// The viewer lives in its own window, for a second monitor.
     detached: bool,
+    /// Send the sound along with the picture.
+    with_sound: bool,
+    /// How loud the watched screen plays here, and whether it is silenced.
+    volume: f32,
+    muted: bool,
+    /// Sound of a watched screen is in the mixer and must be removed on closing.
+    playing: bool,
 }
+impl Default for ScreenUi {
+    fn default() -> Self {
+        Self {
+            picker: false,
+            targets: vec![],
+            quality: screen::Quality::default(),
+            viewer: false,
+            selected: None,
+            texture: None,
+            detached: false,
+            with_sound: true,
+            volume: 1.,
+            muted: false,
+            playing: false,
+        }
+    }
+}
+/// Name of the watched screen's sound in the mixer.
+const SOUND: &str = "screen-share";
 
 impl App {
     fn screen_name(&self, identity: &str) -> String {
@@ -80,7 +105,11 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 if status.sharing {
                     ui.colored_label(LIVE, "● EN DIRECT");
-                    ui.label(format!("Vous partagez : {}", target.title));
+                    ui.label(format!(
+                        "Vous partagez : {}{}",
+                        target.title,
+                        if status.sound { " · avec le son" } else { " · sans le son" }
+                    ));
                 } else {
                     ui.spinner();
                     ui.label("Démarrage du partage d’écran…");
@@ -118,9 +147,27 @@ impl App {
             self.screen_ui.detached = false;
             self.screen_ui.texture = None;
             screen::watch(false, None);
+            if std::mem::take(&mut self.screen_ui.playing) {
+                self.audio.remove_remote(SOUND);
+            }
             return;
         };
         screen::watch(true, Some(current.clone()));
+        // The sound of the watched screen has its own volume, apart from voices and music.
+        let has_sound = status.sounds.contains(&current);
+        let heard = screen::take_audio();
+        if !heard.is_empty() {
+            self.screen_ui.playing = true;
+            self.audio.push_stereo(SOUND, &heard, false);
+        }
+        self.audio.set_remote_volume(
+            SOUND,
+            if self.screen_ui.muted {
+                0.
+            } else {
+                self.screen_ui.volume
+            },
+        );
         if let Some(frame) = screen::take_frame() {
             let image = egui::ColorImage::from_rgba_unmultiplied(
                 [frame.width, frame.height],
@@ -142,8 +189,9 @@ impl App {
         let title = format!("Écran de {}", self.screen_name(&current));
         let mut open = true;
         let mut detach = self.screen_ui.detached;
+        let mut sound = (self.screen_ui.volume, self.screen_ui.muted);
         let texture = self.screen_ui.texture.clone();
-        let content = |ui: &mut egui::Ui, detach: &mut bool| {
+        let content = |ui: &mut egui::Ui, detach: &mut bool, sound: &mut (f32, bool)| {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(LIVE, "● EN DIRECT");
                 if let Some((width, height)) = status.size {
@@ -160,6 +208,33 @@ impl App {
                     .clicked()
                 {
                     *detach = !*detach;
+                }
+                ui.separator();
+                if has_sound {
+                    let (volume, muted) = sound;
+                    if ui
+                        .small_button(if *muted { "Remettre le son" } else { "Couper le son" })
+                        .on_hover_text("Ne change que le son de cet écran, pas les voix.")
+                        .clicked()
+                    {
+                        *muted = !*muted;
+                    }
+                    let mut percent = if *muted { 0. } else { *volume * 100. };
+                    if ui
+                        .add(
+                            egui::Slider::new(&mut percent, 0.0..=150.0)
+                                .suffix(" %")
+                                .fixed_decimals(0)
+                                .text("Son"),
+                        )
+                        .on_hover_text("Volume du son de cet écran, chez vous seulement.")
+                        .changed()
+                    {
+                        *volume = (percent / 100.).clamp(0., 1.5);
+                        *muted = percent < 0.5;
+                    }
+                } else {
+                    ui.label(RichText::new("Partage sans le son").color(MUTED));
                 }
             });
             // Take the whole area, so the window keeps the size the player gave it.
@@ -198,7 +273,8 @@ impl App {
                     .with_inner_size([1280., 760.])
                     .with_min_inner_size([480., 300.]),
                 |ctx, _| {
-                    egui::CentralPanel::default().show(ctx, |ui| content(ui, &mut detach));
+                    egui::CentralPanel::default()
+                        .show(ctx, |ui| content(ui, &mut detach, &mut sound));
                     if ctx.input(|i| i.viewport().close_requested()) {
                         open = false;
                     }
@@ -213,9 +289,10 @@ impl App {
                 .min_size([500., 330.])
                 .pivot(egui::Align2::CENTER_CENTER)
                 .default_pos(ctx.screen_rect().center())
-                .show(ctx, |ui| content(ui, &mut detach));
+                .show(ctx, |ui| content(ui, &mut detach, &mut sound));
         }
         self.screen_ui.detached = detach;
+        (self.screen_ui.volume, self.screen_ui.muted) = sound;
         if !open {
             self.screen_ui.viewer = false;
             self.screen_ui.detached = false;
@@ -235,10 +312,15 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_width(420.);
                 ui.label("Que voulez-vous montrer aux compagnons du salon ?");
+                ui.small(RichText::new("Tout le salon peut regarder.").color(MUTED));
+                ui.add_space(6.);
+                ui.checkbox(&mut self.screen_ui.with_sound, "Partager aussi le son");
                 ui.small(
-                    RichText::new(
-                        "Seule l’image est envoyée, pas le son. Tout le salon peut regarder.",
-                    )
+                    RichText::new(if self.screen_ui.with_sound {
+                        "Une fenêtre : le son de cette application. Un écran : tout le son du PC, sauf les voix de La Taverne."
+                    } else {
+                        "Seule l’image sera envoyée."
+                    })
                     .color(MUTED),
                 );
                 ui.add_space(6.);
@@ -290,7 +372,7 @@ impl App {
                 }
             });
         if let Some(target) = chosen {
-            screen::start(target, self.screen_ui.quality);
+            screen::start(target, self.screen_ui.quality, self.screen_ui.with_sound);
             self.screen_ui.picker = false;
         }
         if !open {

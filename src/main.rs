@@ -28,6 +28,7 @@ mod process_tree;
 mod protocol;
 mod remote_images;
 mod screen;
+mod screen_audio;
 mod ui_addon;
 mod ui_avatar;
 mod ui_calendar;

@@ -375,11 +375,25 @@ mod tests {
             .find(|t| t.kind == screen::Kind::Screen)
             .expect("au moins un écran à capturer");
         screen::watch(true, None);
-        screen::start(target, screen::Quality::Smooth);
+        screen::start(target, screen::Quality::Smooth, true);
+        // Another program plays a Windows sound: La Taverne's own sound is never captured.
+        let mut player = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Start-Sleep 4; 1..3 | % { (New-Object Media.SoundPlayer 'C:/Windows/Media/Alarm01.wav').PlaySync() }",
+            ])
+            .spawn()
+            .ok();
+        let mut heard = 0usize;
+        let mut loud = 0usize;
         let started = Instant::now();
         let mut pictures = 0;
         let mut size = (0, 0);
-        while started.elapsed() < Duration::from_secs(25) && pictures < 20 {
+        while started.elapsed() < Duration::from_secs(25) && (pictures < 20 || loud < 4800) {
+            let sound = screen::take_audio();
+            heard += sound.len();
+            loud += sound.iter().filter(|s| s.abs() > 0.01).count();
             let _ = a.poll();
             let _ = b.poll();
             let status = screen::status();
@@ -404,6 +418,16 @@ mod tests {
         assert!(status.sharing && !status.remotes.is_empty());
         assert!(pictures >= 20, "trop peu d’images reçues : {pictures}");
         assert!(size.0 <= 1280 && size.1 <= 720 && size.0 >= 320);
+        println!(
+            "son du partage : envoyé {}, {} annoncé(s), {heard} échantillons reçus dont {loud} audibles",
+            status.sound,
+            status.sounds.len()
+        );
+        if let Some(player) = &mut player {
+            let _ = player.kill();
+        }
+        assert!(status.sound && !status.sounds.is_empty(), "le son n’est pas parti");
+        assert!(loud >= 4800, "le son du PC n’est pas arrivé : {loud}");
         // Stopping withdraws the track for everyone.
         screen::stop();
         let stopped = Instant::now();
