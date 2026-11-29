@@ -99,6 +99,7 @@ impl App {
             });
             return;
         }
+        let screen_status = crate::screen::status();
         let count = self.people.len().min(10);
         let (columns, rows, side) = roster_layout(ui.available_size(), count);
         ui.add_space(8.);
@@ -238,6 +239,69 @@ impl App {
                 );
                 ui.painter()
                     .circle_stroke(dot, 4., Stroke::new(1., Color32::from_rgb(13, 27, 31)));
+            }
+            // A companion who shares a screen carries a badge: the screen opens on request only.
+            let shares = if own {
+                screen_status.sharing
+            } else {
+                screen_status.remotes.iter().any(|id| id == &person.id)
+            };
+            if shares {
+                let watching = !own && self.screen_watching(&person.id);
+                let live = Color32::from_rgb(226, 96, 84);
+                let label = if own {
+                    "● EN DIRECT"
+                } else if watching {
+                    "● MASQUER"
+                } else {
+                    "● VOIR L’ÉCRAN"
+                };
+                let galley = ui.painter().layout_no_wrap(
+                    label.into(),
+                    egui::FontId::proportional(if side < 110. { 9.5 } else { 11. }),
+                    Color32::WHITE,
+                );
+                let badge = Rect::from_min_size(
+                    portrait.left_top() + egui::vec2(5., 5.),
+                    galley.size() + egui::vec2(12., 6.),
+                );
+                let badge_response = (!own).then(|| {
+                    ui.interact(
+                        badge,
+                        ui.id().with((&person.id, "screen-badge")),
+                        egui::Sense::click(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(if watching {
+                        "Masquer son écran"
+                    } else {
+                        "Regarder son écran"
+                    })
+                });
+                let hovered = badge_response.as_ref().is_some_and(|r| r.hovered());
+                ui.painter().rect_filled(
+                    badge,
+                    9.,
+                    if watching || hovered {
+                        live
+                    } else {
+                        Color32::from_rgba_unmultiplied(13, 27, 31, 230)
+                    },
+                );
+                ui.painter().rect_stroke(
+                    badge,
+                    9.,
+                    Stroke::new(1., live),
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter().galley(
+                    badge.min + egui::vec2(6., 3.),
+                    galley,
+                    Color32::WHITE,
+                );
+                if badge_response.is_some_and(|r| r.clicked()) {
+                    self.screen_toggle(&person.id);
+                }
             }
             let response = response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)

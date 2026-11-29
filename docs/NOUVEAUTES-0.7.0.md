@@ -15,8 +15,10 @@ changement de la règle de publication dans la mémoire du groupe).
   (1080p, 12 images par seconde, pour lire une interface ou une carte).
 - Pendant le partage : mention « ● EN DIRECT — Vous partagez : … » et bouton **Arrêter le partage**.
   Fermer la fenêtre partagée arrête le partage et le dit.
-- Chez les compagnons : une ligne « X partage son écran » avec **Regarder / Masquer**, et une visionneuse
-  qui s’ouvre seule la première fois. **Fenêtre séparée** la détache pour un second écran.
+- Chez les compagnons : **rien ne s’ouvre tout seul.** Un badge « ● VOIR L’ÉCRAN » apparaît sur la
+  vignette de celui qui partage, et une ligne « X partage son écran » avec **Regarder / Masquer** au-dessus.
+  Un clic ouvre la visionneuse ; **Fenêtre séparée** la détache pour un second écran. Quand le partage
+  s’arrête, la visionneuse se ferme. (Premier essai réel, 29 novembre : l’ouverture automatique surprenait.)
 - Seule l’image est envoyée, jamais le son du PC. Le curseur est visible.
 - Tant que personne ne regarde, le client demande au serveur de ne pas lui envoyer les images : un
   partage ne coûte du débit qu’à ceux qui le regardent.

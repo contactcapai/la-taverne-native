@@ -11,8 +11,6 @@ pub(crate) struct ScreenUi {
     targets: Vec<screen::Target>,
     quality: screen::Quality,
     viewer: bool,
-    /// The friend whose share the player closed: it does not reopen by itself.
-    closed_for: Option<String>,
     selected: Option<String>,
     texture: Option<egui::TextureHandle>,
     /// The viewer lives in its own window, for a second monitor.
@@ -27,6 +25,22 @@ impl App {
             .map(|p| p.profile.name.clone())
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| "Un compagnon".into())
+    }
+    /// Whether the player is looking at this companion's screen right now.
+    pub(crate) fn screen_watching(&self, identity: &str) -> bool {
+        self.screen_ui.viewer && self.screen_ui.selected.as_deref() == Some(identity)
+    }
+    /// Opens this companion's screen, or hides it when it is the one on display.
+    pub(crate) fn screen_toggle(&mut self, identity: &str) {
+        if self.screen_watching(identity) {
+            self.screen_ui.viewer = false;
+        } else {
+            if self.screen_ui.selected.as_deref() != Some(identity) {
+                self.screen_ui.texture = None;
+            }
+            self.screen_ui.selected = Some(identity.into());
+            self.screen_ui.viewer = true;
+        }
     }
     /// In the room's action bar.
     pub(crate) fn draw_screen_button(&mut self, ui: &mut egui::Ui) {
@@ -75,20 +89,15 @@ impl App {
         }
         for identity in &status.remotes {
             let name = self.screen_name(identity);
-            let watching =
-                self.screen_ui.viewer && self.screen_ui.selected.as_ref() == Some(identity);
+            let watching = self.screen_watching(identity);
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(LIVE, "●");
                 ui.label(format!("{name} partage son écran."));
-                if watching {
-                    if ui.small_button("Masquer").clicked() {
-                        self.screen_ui.viewer = false;
-                        self.screen_ui.closed_for = Some(identity.clone());
-                    }
-                } else if ui.small_button("Regarder").clicked() {
-                    self.screen_ui.viewer = true;
-                    self.screen_ui.selected = Some(identity.clone());
-                    self.screen_ui.closed_for = None;
+                if ui
+                    .small_button(if watching { "Masquer" } else { "Regarder" })
+                    .clicked()
+                {
+                    self.screen_toggle(identity);
                 }
             });
         }
@@ -97,35 +106,21 @@ impl App {
     pub(crate) fn draw_screen_windows(&mut self, ctx: &egui::Context) {
         self.draw_screen_picker(ctx);
         let status = screen::status();
-        // Follow the friend being watched, or the first one sharing.
+        // A screen is only ever shown because the player asked for it: nothing opens by
+        // itself, and when the companion being watched stops, the viewer closes.
         let current = self
             .screen_ui
             .selected
             .clone()
-            .filter(|who| status.remotes.contains(who))
-            .or_else(|| status.remotes.first().cloned());
+            .filter(|who| self.screen_ui.viewer && status.remotes.contains(who));
         let Some(current) = current else {
-            // Nobody shares any more: next time, the viewer opens by itself again.
             self.screen_ui.viewer = false;
-            self.screen_ui.selected = None;
-            self.screen_ui.closed_for = None;
+            self.screen_ui.detached = false;
             self.screen_ui.texture = None;
             screen::watch(false, None);
             return;
         };
-        if self.screen_ui.selected.as_ref() != Some(&current) {
-            self.screen_ui.selected = Some(current.clone());
-            self.screen_ui.texture = None;
-            // A new share opens by itself, unless the player closed this very one.
-            if self.screen_ui.closed_for.as_ref() != Some(&current) {
-                self.screen_ui.viewer = true;
-            }
-        }
-        screen::watch(self.screen_ui.viewer, Some(current.clone()));
-        if !self.screen_ui.viewer {
-            self.screen_ui.texture = None;
-            return;
-        }
+        screen::watch(true, Some(current.clone()));
         if let Some(frame) = screen::take_frame() {
             let image = egui::ColorImage::from_rgba_unmultiplied(
                 [frame.width, frame.height],
@@ -224,7 +219,6 @@ impl App {
         if !open {
             self.screen_ui.viewer = false;
             self.screen_ui.detached = false;
-            self.screen_ui.closed_for = Some(current);
         }
     }
     fn draw_screen_picker(&mut self, ctx: &egui::Context) {
