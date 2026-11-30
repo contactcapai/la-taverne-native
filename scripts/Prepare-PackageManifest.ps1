@@ -3,7 +3,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $root=[IO.Path]::GetFullPath($PackageRoot)
 $names=@('la-taverne-native.exe','taverne-update-helper.exe','Demarrer-Aventures.cmd','GUIDE.md','DEPENDENCIES.md',
-    'Addon/LaTaverne/LaTaverne.toc','Addon/LaTaverne/LaTaverne.lua','Addon/LaTaverne/Interface.lua','Addon/LaTaverne/DungeonBridge.lua','Addon/LaTaverne/Economy.lua')
+    'Addon/LaTaverne/LaTaverne.toc','Addon/LaTaverne/LaTaverne.lua','Addon/LaTaverne/Sections.lua','Addon/LaTaverne/Interface.lua','Addon/LaTaverne/DungeonBridge.lua','Addon/LaTaverne/Economy.lua')
 Import-Module (Join-Path $PSScriptRoot 'Installer.Core.psm1') -Force
 $names += @(Get-LicenseFiles $root)
 $files=@(foreach($name in $names){

@@ -27,6 +27,15 @@ local function observePrice(id, copper, source, age)
     if prices[id] and prices[id].capturedAt > at then return end
     prices[id] = { id = id, copper = copper, source = source, capturedAt = at, market = market(), name = itemName(id) }
 end
+-- Skill-up colour: optimal = orange, medium = yellow, easy = green, trivial = grey.
+local DIFFICULTY = { [0] = "optimal", [1] = "medium", [2] = "easy", [3] = "trivial",
+    optimal = "optimal", medium = "medium", easy = "easy", trivial = "trivial" }
+local function difficulty(info)
+    local value = info.relativeDifficulty
+    if value == nil then value = info.difficulty end
+    if value == nil then value = info.type end
+    return DIFFICULTY[value] or "unknown"
+end
 local function captureRecipes()
     if not professionOpen or not C_TradeSkillUI then return end
     -- Never change the player's filters. These are observed learned recipes, not a complete catalogue.
@@ -39,7 +48,8 @@ local function captureRecipes()
         local info = safe(C_TradeSkillUI.GetRecipeInfo, id)
         if validID(id) and type(info) == "table" and info.learned == true then
             local r = { id = id, name = info.name or ("Recette " .. id), profession = profession,
-                capturedAt = GetServerTime(), reagents = {}, complete = false, outputMin = 0, outputMax = 0, itemID = 0 }
+                capturedAt = GetServerTime(), reagents = {}, complete = false, outputMin = 0, outputMax = 0, itemID = 0,
+                difficulty = difficulty(info) }
             local schematic = safe(C_TradeSkillUI.GetRecipeSchematic, id, false)
             if type(schematic) == "table" and type(schematic.reagentSlotSchematics) == "table" then
                 r.complete = true

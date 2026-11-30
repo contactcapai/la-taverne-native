@@ -415,9 +415,8 @@ impl Snapshot {
     }
 }
 
-/// Only `LaTaverneExport = "..."` is accepted. Strict bounded Lua string decoder,
-/// supporting WoW's escaped quotes, decimal byte escapes and escaped newlines.
-pub fn parse_saved_variables(input: &[u8]) -> Result<Snapshot, String> {
+/// JSON text of `LaTaverneExport = "..."`, decoded without evaluating any Lua.
+fn export_json(input: &[u8]) -> Result<Vec<u8>, String> {
     if input.len() > MAX_FILE {
         return Err("Fichier trop volumineux (2 Mio maximum).".into());
     }
@@ -436,15 +435,27 @@ pub fn parse_saved_variables(input: &[u8]) -> Result<Snapshot, String> {
     if bytes.first() != Some(&b'"') {
         return Err("Chaîne de sauvegarde attendue.".into());
     }
+    let (out, end) = lua_string(bytes, 1)?;
+    let closed = end.is_some();
+    let i = end.unwrap_or(bytes.len());
+    if !closed || !strip_settings(&source[i..])?.trim().is_empty() {
+        return Err(
+            "Sauvegarde incomplète ou contenu inattendu. Aucun code Lua n'est exécuté.".into(),
+        );
+    }
+    Ok(out)
+}
+/// Decodes the body of a double-quoted Lua string as WoW writes it; `start` is the index just
+/// after the opening quote. Returns the bytes and the index after the closing quote (`None`
+/// when the string is not closed). Nothing is evaluated.
+pub fn lua_string(bytes: &[u8], start: usize) -> Result<(Vec<u8>, Option<usize>), String> {
     let mut out = Vec::new();
-    let mut i = 1;
-    let mut closed = false;
+    let mut i = start;
     while i < bytes.len() {
         let b = bytes[i];
         i += 1;
         if b == b'"' {
-            closed = true;
-            break;
+            return Ok((out, Some(i)));
         }
         if b == b'\n' || b == b'\r' {
             return Err("Chaîne Lua tronquée.".into());
@@ -486,15 +497,25 @@ pub fn parse_saved_variables(input: &[u8]) -> Result<Snapshot, String> {
             _ => return Err("Échappement Lua non reconnu.".into()),
         }
     }
-    if !closed || !strip_settings(&source[i..])?.trim().is_empty() {
-        return Err(
-            "Sauvegarde incomplète ou contenu inattendu. Aucun code Lua n'est exécuté.".into(),
-        );
-    }
+    Ok((out, None))
+}
+/// Only `LaTaverneExport = "..."` is accepted. Strict bounded Lua string decoder,
+/// supporting WoW's escaped quotes, decimal byte escapes and escaped newlines.
+pub fn parse_saved_variables(input: &[u8]) -> Result<Snapshot, String> {
+    let out = export_json(input)?;
     let snapshot: Snapshot =
         serde_json::from_slice(&out).map_err(|_| "Relevé JSON incomplet ou invalide")?;
     snapshot.validate()?;
     Ok(snapshot)
+}
+/// The checked snapshot plus the complete export as written by the addon, every section
+/// included (the application only models some of them).
+pub fn read_export(path: &Path) -> Result<(Snapshot, serde_json::Value), String> {
+    let bytes = read_file(path)?;
+    let snapshot = parse_saved_variables(&bytes)?;
+    let raw = serde_json::from_slice(&export_json(&bytes)?)
+        .map_err(|_| "Relevé JSON incomplet ou invalide")?;
+    Ok((snapshot, raw))
 }
 // WoW writes both saved variables into one file. Accept only our numeric angle
 // table, before or after the export; never evaluate or skip arbitrary Lua.
@@ -533,14 +554,17 @@ fn strip_settings(source: &str) -> Result<&str, String> {
     };
     Ok(rest.trim_start())
 }
-pub fn read_snapshot(path: &Path) -> Result<Snapshot, String> {
+fn read_file(path: &Path) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     File::open(path)
         .map_err(|e| format!("Sauvegarde inaccessible : {e}"))?
         .take((MAX_FILE + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    parse_saved_variables(&bytes)
+    Ok(bytes)
+}
+pub fn read_snapshot(path: &Path) -> Result<Snapshot, String> {
+    parse_saved_variables(&read_file(path)?)
 }
 
 #[cfg(test)]
@@ -614,7 +638,7 @@ mod tests {
             "../addon/tests/generated-diag-snapshot.lua"
         ))
         .unwrap();
-        assert_eq!(s.addon_version, "0.5.3");
+        assert_eq!(s.addon_version, "0.6.0");
         assert!(s.sources.is_empty());
         let diag = s.diag.expect("diag");
         assert_eq!(diag.comm, "ok");

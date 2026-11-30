@@ -87,7 +87,68 @@ impl AddonPanel {
         ui.add_space(8.);
         browse
     }
+    /// Grimoire: personal archive of every capture and of Auctionator's prices, on this PC only.
+    fn grimoire_controls(&mut self, ui: &mut egui::Ui, picker_busy: bool) -> Option<PickerKind> {
+        let mut browse = None;
+        panel().show(ui, |ui| {
+            ui.strong("Grimoire : archive de mes relevés");
+            ui.label("Chaque nouveau relevé est copié, daté, dans un dossier de votre choix, avec un état fusionné (etat_actuel.json) et les prix d’Auctionator. Rien n’est envoyé ni écrit dans le jeu.");
+            let mut enabled = self.saved.grimoire.enabled;
+            if ui.checkbox(&mut enabled, "Archiver mes relevés et les prix Auctionator").changed() {
+                if enabled && self.saved.grimoire.folder.is_none() {
+                    browse = Some(PickerKind::ArchiveFolder);
+                } else {
+                    self.set_archive_enabled(enabled);
+                }
+            }
+            ui.horizontal_wrapped(|ui| {
+                match &self.saved.grimoire.folder {
+                    Some(folder) => { ui.small(format!("Dossier : {}", folder.display())); }
+                    None => { ui.small("Aucun dossier choisi."); }
+                }
+                if ui.add_enabled(!picker_busy, egui::Button::new("Choisir le dossier…").small()).clicked() {
+                    browse = Some(PickerKind::ArchiveFolder);
+                }
+            });
+            if self.saved.grimoire.enabled {
+                if self.grimoire.busy() { ui.spinner(); }
+                match &self.grimoire.last_archived {
+                    Some(path) => { ui.small(format!("Dernier relevé archivé : {} ({} cette session).",
+                        path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), self.grimoire.archived_count)); }
+                    None => { ui.small("Relevés déjà archivés ; le prochain le sera à votre déconnexion ou /reload."); }
+                }
+                if self.saved.wow_folder.is_none() {
+                    ui.small("Prix Auctionator : connectez d’abord le dossier de WoW.");
+                } else if self.grimoire.auction.is_empty() {
+                    ui.small("Prix Auctionator : lus dès que son fichier change (déconnexion ou /reload avec Auctionator actif).");
+                } else {
+                    ui.small(format!("Prix Auctionator lus : {}.", self.grimoire.auction.join(" · ")));
+                }
+                if !self.grimoire.error.is_empty() { ui.colored_label(GOLD, &self.grimoire.error); }
+                ui.add_space(4.);
+                let reachable = self.grimoire.reachable();
+                let mut send = self.saved.grimoire.send;
+                if ui.add_enabled(reachable, egui::Checkbox::new(&mut send, "Envoyer aussi au Grimoire (serveur du groupe, données privées)")).changed() {
+                    self.saved.grimoire.send = send;
+                    self.save();
+                }
+                if !reachable {
+                    ui.small("Clé du Grimoire absente : fichier grimoire.key dans le dossier de données de La Taverne.");
+                } else if self.saved.grimoire.send {
+                    if ui.add_enabled(!self.grimoire.busy(), egui::Button::new("Envoyer maintenant").small()).clicked() {
+                        self.grimoire.send_everything();
+                    }
+                    if !self.grimoire.last_sent.is_empty() { ui.small(&self.grimoire.last_sent); }
+                }
+            }
+        });
+        ui.add_space(8.);
+        browse
+    }
     pub fn configure_calendar(&mut self, api: &str, code: &str, player: &str) {
+        if self.grimoire.api != api {
+            self.grimoire.api = api.to_string();
+        }
         self.view.planner.configure(api, code, player);
     }
     pub fn set_identity(&mut self, token: String) {
@@ -208,6 +269,8 @@ impl AddonPanel {
                             if ui.button("Copier /taverne capture").clicked(){ui.ctx().copy_text("/taverne capture".into());}
                             ui.small("Pour les quêtes, activez aussi Dungeon Journal et la nouvelle version de l’addon La Taverne.");
                             if !self.status.is_empty(){ui.colored_label(GOLD,&self.status);}
+                            ui.add_space(8.);
+                            if let Some(kind)=self.grimoire_controls(ui,picker_busy){browse=Some(kind);}
                             ui.collapsing("Fichiers et options avancées",|ui|{
                                 if let Some(root)=&self.saved.wow_folder{ui.small(root.display().to_string());}
                                 if ui.add_enabled(!picker_busy,egui::Button::new("Importer une sauvegarde manuellement")).clicked(){browse=Some(PickerKind::AddonSave);}
@@ -385,6 +448,23 @@ impl AddonPanel {
                     }
                     ui.label(report);
                 });
+        }
+        // Grimoire: the personal Polestar guide, made on the server from the latest state sent.
+        if self.grimoire.reachable() {
+            ui.add_space(6.);
+            if let Some(import) = self.grimoire.take_guide() {
+                ui.ctx().copy_text(import);
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(!self.grimoire.guide_busy(), egui::Button::new("Générer mon guide Polestar"))
+                    .on_hover_text("Plan d'équipement (GearQuest), réputation DSL et commissions, à partir du dernier relevé envoyé au Grimoire. La chaîne est copiée dans le presse-papiers.")
+                    .clicked()
+                {
+                    self.grimoire.request_guide(&s.name, "protection");
+                }
+                if self.grimoire.guide_busy() { ui.spinner(); }
+            });
+            if !self.grimoire.guide_status.is_empty() { ui.small(&self.grimoire.guide_status); }
         }
         ui.add_space(8.);
         let mut shared = self.saved.shared.contains(&source.path);

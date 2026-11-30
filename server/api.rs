@@ -491,6 +491,11 @@ pub async fn run() -> Result<(), String> {
     if let Some(note) = note {
         eprintln!("{note}");
     }
+    // Grimoire: private knowledge base, active only with TAVERNE_GRIMOIRE_KEY.
+    let grimoire = Arc::new(crate::grimoire_api::Grimoire::from_env(&state_file)?);
+    if grimoire.enabled() {
+        println!("Grimoire actif : {}", state_file.with_extension("grimoire.sqlite").display());
+    }
     let app = Arc::new(App {
         calendar: Mutex::new(calendar_state),
         calendar_file,
@@ -559,7 +564,7 @@ pub async fn run() -> Result<(), String> {
         });
         println!("Annonces Discord du calendrier activées");
     }
-    let routes = routes(app);
+    let routes = routes(app).merge(crate::grimoire_api::routes(grimoire));
     println!("API Rust isolée sur {bind}; salons native-taverne / native-donjon");
     axum::serve(listener, routes)
         .await

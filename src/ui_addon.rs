@@ -77,6 +77,9 @@ struct Saved {
     wow_folder: Option<PathBuf>,
     sources: Vec<Source>,
     automatic: bool,
+    /// Personal archive (Grimoire): off until a folder is chosen.
+    #[serde(default)]
+    grimoire: crate::grimoire::Settings,
 }
 type Batch = Vec<(PathBuf, Result<Snapshot, String>)>;
 fn snapshot_cache(sources: &[Source]) -> Arc<[Snapshot]> {
@@ -139,6 +142,7 @@ pub struct AddonPanel {
     selected: Option<PathBuf>,
     search: String,
     pub status: String,
+    grimoire: crate::grimoire::State,
 }
 impl Default for AddonPanel {
     fn default() -> Self {
@@ -203,6 +207,7 @@ impl Default for AddonPanel {
             selected,
             search: String::new(),
             status,
+            grimoire: Default::default(),
         }
     }
 }
@@ -758,6 +763,23 @@ impl AddonPanel {
         if self.queued_refresh {
             self.refresh();
         }
+        self.grimoire.poll_guide();
+        if self.saved.grimoire.enabled || self.grimoire.busy() {
+            let paths: Vec<PathBuf> = self.saved.sources.iter().map(|s| s.path.clone()).collect();
+            self.grimoire
+                .poll(&self.saved.grimoire, &paths, self.saved.wow_folder.as_deref());
+        }
+    }
+    pub fn set_archive_folder(&mut self, folder: PathBuf) {
+        self.saved.grimoire.enabled = true;
+        self.saved.grimoire.folder = Some(folder);
+        self.grimoire.reset();
+        self.save();
+    }
+    fn set_archive_enabled(&mut self, enabled: bool) {
+        self.saved.grimoire.enabled = enabled && self.saved.grimoire.folder.is_some();
+        self.grimoire.reset();
+        self.save();
     }
 }
 
@@ -944,6 +966,7 @@ mod tests {
                 published: vec![],
                 withdrawn: vec![],
                 automatic: false,
+                grimoire: Default::default(),
             },
             worker: None,
             queued_refresh: false,
@@ -951,6 +974,7 @@ mod tests {
             selected: Some(path),
             search: String::new(),
             status: String::new(),
+            grimoire: Default::default(),
         };
         let ctx = egui::Context::default();
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
@@ -1032,6 +1056,7 @@ mod tests {
                 published: vec![],
                 withdrawn: vec![],
                 automatic: false,
+                grimoire: Default::default(),
             },
             worker: None,
             queued_refresh: false,
@@ -1039,6 +1064,7 @@ mod tests {
             selected: None,
             search: String::new(),
             status: String::new(),
+            grimoire: Default::default(),
         };
         // Sharing in the voice room is a separate consent: nothing is published by default.
         assert!(panel.group_characters().is_empty());
@@ -1098,6 +1124,7 @@ mod tests {
                 published: vec![],
                 withdrawn: vec![],
                 automatic: false,
+                grimoire: Default::default(),
             },
             worker: Some(rx),
             queued_refresh: true,
@@ -1105,6 +1132,7 @@ mod tests {
             selected: None,
             search: String::new(),
             status: String::new(),
+            grimoire: Default::default(),
         };
         panel.poll();
         assert!(panel.queued_refresh);

@@ -11,7 +11,7 @@ function Assert([bool]$Condition,[string]$Message){if(-not $Condition){throw $Me
 function Expect-Failure([scriptblock]$Action,[string]$Message){try{&$Action|Out-Null}catch{return};throw $Message}
 function Manifest { & (Join-Path $PSScriptRoot 'Prepare-PackageManifest.ps1') -PackageRoot $package | Out-Null }
 foreach($name in @('la-taverne-native.exe','taverne-update-helper.exe','Demarrer-Aventures.cmd','GUIDE.md','DEPENDENCIES.md')){[IO.File]::WriteAllText((Join-Path $package $name),'test v1')}
-foreach($name in @('LaTaverne.toc','LaTaverne.lua','Interface.lua','DungeonBridge.lua','Economy.lua')){[IO.File]::WriteAllText((Join-Path $package ('Addon\LaTaverne\'+$name)),'addon v1')}
+foreach($name in @('LaTaverne.toc','LaTaverne.lua','Sections.lua','Interface.lua','DungeonBridge.lua','Economy.lua')){[IO.File]::WriteAllText((Join-Path $package ('Addon\LaTaverne\'+$name)),'addon v1')}
 [IO.File]::WriteAllText((Join-Path $game 'Wow.exe'),'synthetic game — never executed')
 [IO.File]::WriteAllText((Join-Path $game 'WTF\untouched.txt'),'saved character data')
 New-Item -ItemType Directory -Path (Join-Path $package 'licenses/nested') -Force|Out-Null

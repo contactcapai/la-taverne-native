@@ -4,6 +4,7 @@ mod addon_discovery;
 mod addon_install;
 mod adventures;
 mod atelier_style;
+mod auctionator;
 mod audio;
 mod audio_quality;
 mod characters;
@@ -11,6 +12,7 @@ mod chat_images;
 mod credentials;
 mod dsp;
 mod file_picker;
+mod grimoire;
 mod group;
 mod group_sync;
 mod hotkey;
@@ -692,6 +694,7 @@ impl App {
                 file_picker::PickerKind::AddonSave => self.addon_panel.add_path(path),
                 file_picker::PickerKind::WowFolder => self.addon_panel.connect_folder(path),
                 file_picker::PickerKind::InstallAddon => self.addon_panel.install_addon(path),
+                file_picker::PickerKind::ArchiveFolder => self.addon_panel.set_archive_folder(path),
                 file_picker::PickerKind::ChatImage => {
                     self.chat_images.file(ctx, path);
                 }

@@ -197,3 +197,30 @@ configuration n’a rien changé : la cause était le redémarrage, pas l’ajou
   Non vérifié : l’écoute à l’oreille et le décalage entre l’image et le son.
 - Limite pour l’essai à deux fenêtres sur le même PC : partager un écran entier capte aussi
   le son de l’autre fenêtre de La Taverne (boucle). Partager une fenêtre pour cet essai.
+
+## Addon 0.5.4 : le relevé de déconnexion n'efface plus rien (30 novembre 2026)
+
+Constat et cause : [CORRECTIF-RELEVE-DECONNEXION.md](CORRECTIF-RELEVE-DECONNEXION.md). À la déconnexion,
+le jeu répond vide pour l'équipement, les sacs et les métiers, et le relevé reconstruit de zéro écrasait le
+bon relevé fait en jeu (17 / 46 / 5 devenus 0 / 0 / 0).
+
+- **Fusion champ par champ** avec le relevé précédent du même personnage, y compris d'une session de jeu à
+  l'autre (l'addon relit sa propre chaîne `LaTaverneExport`). Une section vide ne remplace jamais une
+  section remplie ; un avertissement « Sacs vide à ce relevé : dernier relevé conservé. » (idem équipement,
+  métiers) le signale dans la fiche.
+- **Date par section** : nouveau champ `fieldCapturedAt` (`equipment`, `bags`, `professions`, `recipes`,
+  `prices`). L'application l'ignore pour l'instant ; elle lit toujours `capturedAt`.
+- **Prix** fusionnés par marché et par objet, l'observation la plus récente gagne ; 400 au plus, les plus
+  récents gardés.
+- **Recettes** conservées tant qu'une nouvelle lecture de la fenêtre de métier ne les remplace pas (par
+  identifiant) ; 500 au plus.
+- **Métiers sur Classic 1.15** : si `GetProfessions` ne donne rien, repli sur `GetNumSkillLines` /
+  `GetSkillLineInfo` (lignes « abandonnables », non localisées). À vérifier en jeu.
+- Pas d'avertissement quand recettes ou prix manquent : c'est le cas normal d'une session sans fenêtre de
+  métier ni hôtel des ventes.
+- Tests : `addon/tests/smoke.lua` (relevé complet puis déconnexion API vides → 17 / 46 / 5 gardés, y compris
+  après rechargement ; union des prix ; recettes gardées puis relues ; autre personnage ignoré ; chaîne
+  corrompue ignorée ; repli Classic).
+- Vérifié le 30 novembre 2026 sur le PC principal (Lua 5.4.5 installé par winget) : les cinq fichiers de
+  `addon/tests` passent (`interface.lua` avec `-e "math.atan2=math.atan"`, absent de Lua 5.4) ; snapshots
+  régénérés ; `cargo test --bin la-taverne-native addon` : 23 tests OK. Pas encore essayé en jeu.
