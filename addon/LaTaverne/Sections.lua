@@ -280,6 +280,13 @@ function S.Read(s, array)
     return missing, notes
 end
 
+-- A writ by its name: "Commission d’artisan : …" (French), "Craftsman's Writ - …" or "Writ …"
+-- (English). Never a word that only contains "writ" ("Writhing …").
+function S.IsWrit(name)
+    local lower = type(name) == "string" and name:lower() or ""
+    return lower:find("^commission") ~= nil or lower:find("^writ ") ~= nil
+        or lower:find("craftsman's writ", 1, true) ~= nil
+end
 -- Writs are derived from the (merged) bags: never stale when the bags are current.
 function S.Writs(s, array)
     local inLog = {}
@@ -288,7 +295,7 @@ function S.Writs(s, array)
     for _, it in ipairs(s.bags or {}) do
         local name = type(it.name) == "string" and it.name or ""
         local lower = name:lower()
-        if lower:find("commission", 1, true) or lower:find("writ", 1, true) then
+        if S.IsWrit(name) then
             writs[#writs + 1] = { id = it.id, name = name, count = it.count or 1, bag = it.bag, slot = it.slot,
                 inQuestLog = inLog[lower] or false }
         end

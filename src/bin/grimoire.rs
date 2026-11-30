@@ -100,9 +100,26 @@ fn ingest(args: &[String]) -> Result<(), String> {
     let api = Api::from_env()?;
     for (table, parts) in &knowledge.tables {
         for (source, version, rows) in parts {
-            for (i, chunk) in rows.chunks(BATCH).enumerate() {
-                api.post("/v1/grimoire/knowledge", &json!({"table": table, "source": source, "sourceVersion": version,
-                    "reset": i == 0, "rows": chunk}))?;
+            // GearQuest tables go class by class: a reset only replaces the classes sent now.
+            let mut groups: Vec<(Option<String>, Vec<Value>)> = vec![];
+            if table.starts_with("gear_") {
+                let mut by_class: std::collections::BTreeMap<String, Vec<Value>> = Default::default();
+                for row in rows {
+                    by_class.entry(row["class"].as_str().unwrap_or("").to_string()).or_default().push(row.clone());
+                }
+                groups.extend(by_class.into_iter().map(|(c, r)| (Some(c), r)));
+            } else {
+                groups.push((None, rows.clone()));
+            }
+            for (class, rows) in &groups {
+                for (i, chunk) in rows.chunks(BATCH).enumerate() {
+                    let mut body = json!({"table": table, "source": source, "sourceVersion": version,
+                        "reset": i == 0, "rows": chunk});
+                    if let Some(class) = class {
+                        body["class"] = json!(class);
+                    }
+                    api.post("/v1/grimoire/knowledge", &body)?;
+                }
             }
             println!("Envoyé : {table} ({source}) {} lignes", rows.len());
         }

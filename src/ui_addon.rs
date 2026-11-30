@@ -770,6 +770,10 @@ impl AddonPanel {
                 .poll(&self.saved.grimoire, &paths, self.saved.wow_folder.as_deref());
         }
     }
+    /// The Polestar guide just received, to put on the clipboard (once).
+    pub fn take_guide(&mut self) -> Option<String> {
+        self.grimoire.take_guide()
+    }
     pub fn set_archive_folder(&mut self, folder: PathBuf) {
         self.saved.grimoire.enabled = true;
         self.saved.grimoire.folder = Some(folder);

@@ -681,6 +681,10 @@ impl App {
     }
     fn tick(&mut self, ctx: &egui::Context) {
         self.addon_panel.poll();
+        // Grimoire: the Polestar guide goes to the clipboard as soon as it arrives, whatever the page.
+        if let Some(guide) = self.addon_panel.take_guide() {
+            ctx.copy_text(guide);
+        }
         if self.render_check.is_none() {
             let revision = self.addon_panel.snapshots_revision();
             self.craft_panel

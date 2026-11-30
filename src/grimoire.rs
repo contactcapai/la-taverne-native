@@ -70,26 +70,35 @@ pub fn record(folder: &Path, raw: &Value) -> Result<Option<PathBuf>, String> {
     let local = chrono::DateTime::from_timestamp(at, 0)
         .ok_or("Date de relevé invalide.")?
         .with_timezone(&chrono::Local);
-    let mut path = dir.join(format!("{}.json", local.format("%Y-%m-%d_%H%M")));
-    if path.exists() {
-        if read_json(&path).as_ref().and_then(captured_at) == Some(at) {
-            return Ok(None);
-        }
-        // Two captures in the same minute: the second one gets its seconds.
-        path = dir.join(format!("{}.json", local.format("%Y-%m-%d_%H%M%S")));
-        if path.exists() {
-            return Ok(None);
+    let state_path = dir.join(STATE_FILE);
+    let minute = dir.join(format!("{}.json", local.format("%Y-%m-%d_%H%M")));
+    // Two captures in the same minute: the second one gets its seconds.
+    let second = dir.join(format!("{}.json", local.format("%Y-%m-%d_%H%M%S")));
+    for path in [&minute, &second] {
+        if path.exists() && read_json(path).as_ref().and_then(captured_at) == Some(at) {
+            // Already archived. A state left behind (its writing failed last time) is repaired.
+            if read_json(&state_path).as_ref().and_then(captured_at).is_some_and(|s| s >= at) {
+                return Ok(None);
+            }
+            write_state(&state_path, raw, at)?;
+            return Ok(Some(path.clone()));
         }
     }
+    let path = if minute.exists() { second } else { minute };
+    if path.exists() {
+        return Ok(None);
+    }
     write_atomic(&path, raw)?;
-    let state_path = dir.join(STATE_FILE);
-    let state = match read_json(&state_path) {
+    write_state(&state_path, raw, at)?;
+    Ok(Some(path))
+}
+fn write_state(state_path: &Path, raw: &Value, at: i64) -> Result<(), String> {
+    let state = match read_json(state_path) {
         Some(old) if captured_at(&old).is_some_and(|old_at| old_at > at) => merge(raw, &old),
         Some(old) => merge(&old, raw),
         None => raw.clone(),
     };
-    write_atomic(&state_path, &state)?;
-    Ok(Some(path))
+    write_atomic(state_path, &state)
 }
 
 fn filled(value: &Value) -> bool {
@@ -230,25 +239,31 @@ impl Remote {
         }
         Ok(format!("{base}{path}"))
     }
-    fn send(&self, request: reqwest::blocking::RequestBuilder) -> Result<Value, String> {
+    /// Err((worth retrying, message)): unreachable, rate-limited or failing server.
+    fn send(&self, request: reqwest::blocking::RequestBuilder) -> Result<Value, (bool, String)> {
         let response = request
             .bearer_auth(&self.key)
             .timeout(Duration::from_secs(120))
             .send()
-            .map_err(|_| "Serveur du Grimoire injoignable.".to_string())?;
+            .map_err(|_| (true, "Serveur du Grimoire injoignable.".to_string()))?;
         let status = response.status();
         let body: Value = response.json().unwrap_or(Value::Null);
         if !status.is_success() {
             let why = body.get("message").or(body.get("error")).and_then(Value::as_str).unwrap_or("erreur");
-            return Err(format!("Grimoire : {why} ({})", status.as_u16()));
+            let retry = status.is_server_error() || status.as_u16() == 429;
+            return Err((retry, format!("Grimoire : {why} ({})", status.as_u16())));
         }
         Ok(body)
     }
+    fn post_status(&self, path: &str, body: &Value) -> Result<Value, (bool, String)> {
+        let url = self.url(path).map_err(|e| (false, e))?;
+        self.send(reqwest::blocking::Client::new().post(url).json(body))
+    }
     pub fn post(&self, path: &str, body: &Value) -> Result<Value, String> {
-        self.send(reqwest::blocking::Client::new().post(self.url(path)?).json(body))
+        self.post_status(path, body).map_err(|(_, e)| e)
     }
     pub fn get(&self, path: &str) -> Result<Value, String> {
-        self.send(reqwest::blocking::Client::new().get(self.url(path)?))
+        self.send(reqwest::blocking::Client::new().get(self.url(path)?)).map_err(|(_, e)| e)
     }
 }
 
@@ -265,20 +280,32 @@ pub struct Report {
     pub auction: Vec<AuctionRead>,
     /// What went to the Grimoire on the server.
     pub sent: Vec<String>,
+    /// Archived files whose sending failed for a reason that may pass (network, server):
+    /// sent again at the next runs.
+    pub unsent: Vec<PathBuf>,
 }
 
-/// Archives new captures and prices; with `remote`, sends what changed to the Grimoire
-/// (`everything`: every archived state and price file, for « Envoyer maintenant »).
-fn run(folder: PathBuf, sources: Vec<PathBuf>, auction: Vec<(PathBuf, SystemTime)>, remote: Option<Remote>, everything: bool) -> Report {
+/// Archives new captures and prices; with `remote`, sends what changed to the Grimoire, plus
+/// `pending` (files a previous run could not send). `everything`: every archived state and
+/// price file, for « Envoyer maintenant ».
+fn run(
+    folder: PathBuf,
+    sources: Vec<PathBuf>,
+    auction: Vec<(PathBuf, SystemTime)>,
+    remote: Option<Remote>,
+    everything: bool,
+    pending: Vec<PathBuf>,
+) -> Report {
     let mut report = Report::default();
-    let mut states: Vec<PathBuf> = vec![];
+    // Archived files to send: an `etat_actuel.json`, or a price file of `auctionator/`.
+    let mut files: Vec<PathBuf> = pending;
     for path in sources {
         // A save that cannot be read is already reported by the regular import.
         if let Ok((_, raw)) = crate::addon::read_export(&path) {
             match record(&folder, &raw) {
                 Ok(Some(written)) => {
                     if let Some(dir) = written.parent() {
-                        states.push(dir.join(STATE_FILE));
+                        files.push(dir.join(STATE_FILE));
                     }
                     report.archived.push(written);
                 }
@@ -288,14 +315,13 @@ fn run(folder: PathBuf, sources: Vec<PathBuf>, auction: Vec<(PathBuf, SystemTime
         }
     }
     let now = chrono::Utc::now().timestamp();
-    let mut prices: Vec<(String, Value)> = vec![];
     for (path, modified) in auction {
         let result = crate::auctionator::read(&path).and_then(|realms| {
             realms
                 .iter()
                 .map(|r| {
-                    let (_, value) = write_auctionator(&folder, r, now)?;
-                    prices.push((r.key.clone(), value));
+                    let (written, _) = write_auctionator(&folder, r, now)?;
+                    files.push(written);
                     Ok((r.key.clone(), r.items.len()))
                 })
                 .collect()
@@ -304,33 +330,39 @@ fn run(folder: PathBuf, sources: Vec<PathBuf>, auction: Vec<(PathBuf, SystemTime
     }
     let Some(remote) = remote else { return report };
     if everything {
-        states.clear();
-        prices.clear();
         let mut dirs: Vec<PathBuf> = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|e| e.path()).collect();
         dirs.sort();
-        states.extend(dirs.iter().map(|d| d.join(STATE_FILE)).filter(|p| p.is_file()));
-        for file in std::fs::read_dir(folder.join("auctionator")).into_iter().flatten().flatten().map(|e| e.path()) {
-            if file.extension().is_some_and(|x| x == "json") {
-                if let Some(value) = read_json(&file) {
-                    let key = value["realmKey"].as_str().unwrap_or("").to_string();
-                    prices.push((key, value));
+        files.extend(dirs.iter().map(|d| d.join(STATE_FILE)).filter(|p| p.is_file()));
+        let mut prices: Vec<PathBuf> = std::fs::read_dir(folder.join("auctionator"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "json"))
+            .collect();
+        prices.sort();
+        files.extend(prices);
+    }
+    // States first, then prices, each file once.
+    let is_price = |p: &Path| p.parent().and_then(|d| d.file_name()).is_some_and(|n| n == "auctionator");
+    files.sort_by_key(|p| (is_price(p), p.clone()));
+    files.dedup();
+    for file in files {
+        let Some(value) = read_json(&file) else { continue };
+        let (route, label) = if is_price(&file) {
+            ("/v1/grimoire/prices", format!("prix {}", value["realmKey"].as_str().unwrap_or("?")))
+        } else {
+            ("/v1/grimoire/snapshot", String::new())
+        };
+        match remote.post_status(route, &value) {
+            Ok(answer) if label.is_empty() => report.sent.push(format!("état de {}", answer["character"].as_str().unwrap_or("?"))),
+            Ok(_) => report.sent.push(label),
+            Err((retry, e)) => {
+                if retry {
+                    report.unsent.push(file);
                 }
+                report.errors.push(e);
             }
-        }
-    }
-    states.sort();
-    states.dedup();
-    for state in states {
-        let Some(value) = read_json(&state) else { continue };
-        match remote.post("/v1/grimoire/snapshot", &value) {
-            Ok(answer) => report.sent.push(format!("état de {}", answer["character"].as_str().unwrap_or("?"))),
-            Err(e) => report.errors.push(e),
-        }
-    }
-    for (key, value) in prices {
-        match remote.post("/v1/grimoire/prices", &value) {
-            Ok(_) => report.sent.push(format!("prix {key}")),
-            Err(e) => report.errors.push(e),
         }
     }
     report
@@ -342,6 +374,8 @@ pub struct State {
     worker: Option<mpsc::Receiver<Report>>,
     last_run: Option<Instant>,
     seen: HashMap<PathBuf, SystemTime>,
+    /// Archived files a run could not send (network, server): sent again by the next runs.
+    unsent: std::collections::BTreeSet<PathBuf>,
     pub last_archived: Option<PathBuf>,
     pub archived_count: usize,
     pub auction: Vec<String>,
@@ -352,6 +386,8 @@ pub struct State {
     pub last_sent: String,
     guide: Option<mpsc::Receiver<Result<(String, u64), String>>>,
     guide_ready: Option<String>,
+    /// The character the guide in progress is for (shown in its message).
+    guide_for: String,
     pub guide_status: String,
 }
 impl State {
@@ -375,7 +411,8 @@ impl State {
         self.guide.is_some()
     }
     /// Asks the server for the character's Polestar gear guide, in the background.
-    pub fn request_guide(&mut self, character: &str, spec: &str) {
+    /// `guid`: the character's GUID, exact even for two characters of the same name.
+    pub fn request_guide(&mut self, guid: &str, name: &str, spec: &str) {
         let Some(remote) = self.remote() else {
             self.guide_status = "Grimoire non configuré : clé ou serveur absent.".into();
             return;
@@ -383,7 +420,8 @@ impl State {
         if self.guide.is_some() {
             return;
         }
-        let path = format!("/v1/grimoire/polestar/{}?type=gear&spec={spec}", character.to_lowercase());
+        self.guide_for = name.to_string();
+        let path = format!("/v1/grimoire/polestar/{guid}?type=gear&spec={spec}");
         let (tx, rx) = mpsc::sync_channel(1);
         let spawned = std::thread::Builder::new().name("taverne-grimoire-guide".into()).spawn(move || {
             let result = remote.get(&path).and_then(|answer| {
@@ -406,7 +444,7 @@ impl State {
         match rx.try_recv() {
             Ok(Ok((import, steps))) => {
                 self.guide = None;
-                self.guide_status = format!("Guide de {steps} étapes copié. En jeu : /polestar import, coller (Ctrl+V), Importer.");
+                self.guide_status = format!("Guide de {} ({steps} étapes) copié. En jeu : /polestar import, coller (Ctrl+V), Importer.", self.guide_for);
                 self.guide_ready = Some(import);
             }
             Ok(Err(e)) => {
@@ -440,6 +478,11 @@ impl State {
                         self.last_archived = Some(last.clone());
                     }
                     self.error = report.errors.join(" · ");
+                    // Kept for the next runs until the server takes them.
+                    self.unsent.extend(report.unsent);
+                    if !self.unsent.is_empty() {
+                        self.error = format!("{} · {} envoi(s) en attente, nouvel essai dans 10 s.", self.error, self.unsent.len());
+                    }
                     if !report.sent.is_empty() {
                         let at = chrono::Local::now().format("%H:%M");
                         self.last_sent = format!("Envoyé au Grimoire à {at} : {}.", report.sent.join(", "));
@@ -489,11 +532,13 @@ impl State {
         let sources = sources.to_vec();
         let remote = if settings.send { self.remote() } else { None };
         let everything = std::mem::take(&mut self.send_now) && remote.is_some();
+        // Files a previous run could not send: tried again (kept while sending is off).
+        let pending: Vec<PathBuf> = if remote.is_some() { std::mem::take(&mut self.unsent).into_iter().collect() } else { vec![] };
         let (tx, rx) = mpsc::sync_channel(1);
         match std::thread::Builder::new()
             .name("taverne-grimoire".into())
             .spawn(move || {
-                let _ = tx.send(run(folder, sources, auction, remote, everything));
+                let _ = tx.send(run(folder, sources, auction, remote, everything, pending));
             }) {
             Ok(_) => self.worker = Some(rx),
             Err(e) => self.error = format!("Archive indisponible : {e}"),
@@ -601,7 +646,7 @@ mod tests {
         std::fs::write(root.join("auctionator/PvE_Horde.json"), r#"{"realmKey":"PvE Horde","items":{"2840":{"min":179,"day":2524}}}"#).unwrap();
         let (url, server) = fake_server(2);
         let key = "k".repeat(40);
-        let report = run(root.clone(), vec![], vec![], Some(Remote { api: url, key: key.clone() }), true);
+        let report = run(root.clone(), vec![], vec![], Some(Remote { api: url, key: key.clone() }), true, vec![]);
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         assert_eq!(report.sent, vec!["état de groki".to_string(), "prix PvE Horde".to_string()]);
         let seen = server.join().unwrap();
@@ -611,12 +656,40 @@ mod tests {
         assert!(seen[1].0.starts_with("POST /v1/grimoire/prices "));
         assert_eq!(seen[1].2["items"]["2840"]["min"], 179);
         // Without « everything », nothing already archived is sent again.
-        let quiet = run(root.clone(), vec![], vec![], Some(Remote { api: "http://127.0.0.1:9".into(), key }), false);
+        let quiet = run(root.clone(), vec![], vec![], Some(Remote { api: "http://127.0.0.1:9".into(), key }), false, vec![]);
         assert!(quiet.sent.is_empty() && quiet.errors.is_empty());
         // The key never travels in clear text to another host.
         let remote = Remote { api: "http://example.com".into(), key: "k".repeat(40) };
         assert!(remote.post("/v1/grimoire/snapshot", &Value::Null).unwrap_err().contains("HTTPS"));
         std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn a_failed_send_is_tried_again_and_a_missing_state_is_rebuilt() {
+        let root = temp();
+        let export = std::env::temp_dir().join(format!("taverne-export-{}.lua", uuid::Uuid::new_v4()));
+        std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/addon/tests/generated-snapshot.lua"), &export).unwrap();
+        let key = "k".repeat(40);
+        // Server down (nothing listens on port 9): the new capture is archived, its sending kept.
+        let down = Remote { api: "http://127.0.0.1:9".into(), key: key.clone() };
+        let first = run(root.clone(), vec![export.clone()], vec![], Some(down), false, vec![]);
+        assert_eq!(first.archived.len(), 1);
+        assert_eq!(first.unsent.len(), 1, "{:?}", first.errors);
+        assert!(first.unsent[0].ends_with(STATE_FILE));
+        // Next run, server back: the pending state goes, although nothing new was archived.
+        let (url, server) = fake_server(1);
+        let second = run(root.clone(), vec![export.clone()], vec![], Some(Remote { api: url, key }), false, first.unsent);
+        assert!(second.archived.is_empty() && second.unsent.is_empty() && second.errors.is_empty(), "{:?}", second.errors);
+        assert_eq!(second.sent.len(), 1);
+        assert!(server.join().unwrap()[0].0.starts_with("POST /v1/grimoire/snapshot "));
+        // A state lost after its capture was archived is rebuilt (and so sent again).
+        let (_, raw) = crate::addon::read_export(&export).unwrap();
+        let dir = first.archived[0].parent().unwrap().to_path_buf();
+        std::fs::remove_file(dir.join(STATE_FILE)).unwrap();
+        assert!(record(&root, &raw).unwrap().is_some());
+        assert_eq!(read_json(&dir.join(STATE_FILE)).unwrap()["capturedAt"], raw["capturedAt"]);
+        assert!(record(&root, &raw).unwrap().is_none());
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_file(export).unwrap();
     }
     /// The button's path against the real server:
     /// `TAVERNE_API=https://… TAVERNE_GRIMOIRE_KEY=… cargo test -- --ignored real_grimoire_guide --nocapture`.
@@ -625,7 +698,7 @@ mod tests {
     fn real_grimoire_guide() {
         let mut state = State { api: std::env::var("TAVERNE_API").expect("TAVERNE_API"), ..Default::default() };
         assert!(state.reachable());
-        state.request_guide("Groki", "protection");
+        state.request_guide(&std::env::var("TAVERNE_GUIDE_FOR").unwrap_or_else(|_| "groki".into()), "Groki", "protection");
         let started = Instant::now();
         while state.guide_busy() && started.elapsed() < Duration::from_secs(60) {
             std::thread::sleep(Duration::from_millis(200));
@@ -661,7 +734,7 @@ mod tests {
             .into_iter()
             .map(|p| (p, SystemTime::now()))
             .collect();
-        let report = run(archive, sources, auction, None, false);
+        let report = run(archive, sources, auction, None, false, vec![]);
         println!("archivés : {:?}", report.archived);
         println!("erreurs : {:?}", report.errors);
         for a in &report.auction {

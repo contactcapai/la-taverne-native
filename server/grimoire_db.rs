@@ -1,7 +1,7 @@
 //! « Le Grimoire » (0.8, step 3): one SQLite file next to the API state, private to its owner.
 //! Personal tables (characters, captures, merged state, auction prices) and reference tables
 //! read from the owner's installed addons. Every reference row keeps its source and date.
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
@@ -79,7 +79,12 @@ const TABLES: [(&str, &[&str]); 9] = [
     ("writs", &["item_id", "name_fr", "tier", "rep", "item_requested", "customer", "zone", "profession", "skill"]),
 ];
 /// Columns added after the first deployment (30/11/2026): created on an existing file.
-const ADDED: [(&str, &str, &str); 2] = [("quests", "elite", "INTEGER"), ("gear_picks", "ord", "INTEGER")];
+const ADDED: [(&str, &str, &str); 3] =
+    [("quests", "elite", "INTEGER"), ("gear_picks", "ord", "INTEGER"), ("characters", "name_realm", "TEXT")];
+/// "groki-schlingue": lowercased by Rust (SQLite's lower() leaves accents as they are).
+fn name_realm(name: &str, realm: &str) -> String {
+    format!("{name}-{realm}").to_lowercase()
+}
 const COUNTED: [&str; 14] = [
     "characters", "snapshots", "char_state", "ah_prices", "items", "quests", "npcs", "recipes", "vendors",
     "factions", "gear_picks", "gear_facts", "writs", "facts",
@@ -142,6 +147,15 @@ impl Db {
                 conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}")).map_err(sql)?;
             }
         }
+        // Characters stored before `name_realm` existed.
+        let missing: Vec<(i64, String, String)> = conn
+            .prepare("SELECT id, name, realm FROM characters WHERE name_realm IS NULL")
+            .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
+            .map_err(sql)?;
+        for (id, name, realm) in missing {
+            conn.execute("UPDATE characters SET name_realm=?1 WHERE id=?2", params![name_realm(&name, &realm), id])
+                .map_err(sql)?;
+        }
         Ok(Self { conn })
     }
 
@@ -163,10 +177,10 @@ impl Db {
         let slug = name.to_lowercase();
         let tx = self.conn.transaction().map_err(sql)?;
         tx.execute(
-            "INSERT INTO characters(guid, name, realm, faction, class, race, slug) VALUES(?1,?2,?3,?4,?5,?6,?7)
+            "INSERT INTO characters(guid, name, realm, faction, class, race, slug, name_realm) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
              ON CONFLICT(guid) DO UPDATE SET name=excluded.name, realm=excluded.realm, faction=excluded.faction,
-             class=excluded.class, race=excluded.race, slug=excluded.slug",
-            params![guid, name, realm, text("faction"), text("className"), text("race"), slug],
+             class=excluded.class, race=excluded.race, slug=excluded.slug, name_realm=excluded.name_realm",
+            params![guid, name, realm, text("faction"), text("className"), text("race"), slug, name_realm(&name, &realm)],
         )
         .map_err(sql)?;
         let id: i64 = tx
@@ -211,20 +225,34 @@ impl Db {
 
     /// Merged state of a character, by name ("groki") or name-realm ("groki-schlingue").
     pub fn state(&self, who: &str) -> Result<Option<Value>, String> {
-        let who = who.to_lowercase();
-        let found: Option<(i64, String, String, String, String, String)> = self
+        // Exact first: the GUID as it is, or name-realm; then the name alone, if only one has it.
+        let lowered = who.to_lowercase();
+        type Row = (i64, String, String, String, String, String, bool);
+        let candidates: Vec<Row> = self
             .conn
-            .query_row(
-                "SELECT id, name, realm, faction, class, race FROM characters
-                 WHERE slug=?1 OR lower(name || '-' || realm)=?1 OR guid=?1 ORDER BY id LIMIT 1",
-                params![who],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            .prepare(
+                "SELECT id, name, realm, faction, class, race, (guid=?1 OR name_realm=?2) AS exact FROM characters
+                 WHERE guid=?1 OR name_realm=?2 OR slug=?2 ORDER BY exact DESC, id",
             )
-            .optional()
+            .and_then(|mut s| {
+                s.query_map(params![who, lowered], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+                })?
+                .collect()
+            })
             .map_err(sql)?;
-        let Some((id, name, realm, faction, class, race)) = found else {
+        let Some(first) = candidates.first() else {
             return Ok(None);
         };
+        if !first.6 && candidates.len() > 1 {
+            let realms: Vec<&str> = candidates.iter().map(|c| c.2.as_str()).collect();
+            return Err(format!(
+                "Plusieurs personnages s'appellent {who} ({}) : préciser nom-royaume, par exemple {}.",
+                realms.join(", "),
+                name_realm(&first.1, &first.2)
+            ));
+        }
+        let (id, name, realm, faction, class, race, _) = first.clone();
         let mut stmt = self
             .conn
             .prepare("SELECT section, data, captured_at FROM char_state WHERE character_id=?1 ORDER BY section")
@@ -297,9 +325,25 @@ impl Db {
         if rows.len() > MAX_ROWS {
             return Err(format!("{MAX_ROWS} lignes au plus par envoi."));
         }
+        // `class`: the reset only removes that class's rows (GearQuest tables), so that
+        // ingesting one class never erases the others.
+        let class = body.get("class").and_then(Value::as_str);
+        if class.is_some() && !columns.contains(&"class") {
+            return Err("Cette table n'a pas de classe.".into());
+        }
         let tx = self.conn.transaction().map_err(sql)?;
         if body.get("reset").and_then(Value::as_bool) == Some(true) {
-            tx.execute(&format!("DELETE FROM {table} WHERE source=?1"), params![source]).map_err(sql)?;
+            match class {
+                Some(class) => tx
+                    .execute(&format!("DELETE FROM {table} WHERE source=?1 AND class=?2"), params![source, class]),
+                None => tx.execute(&format!("DELETE FROM {table} WHERE source=?1"), params![source]),
+            }
+            .map_err(sql)?;
+        }
+        if let Some(class) = class {
+            if rows.iter().any(|r| r.get("class").and_then(Value::as_str) != Some(class)) {
+                return Err("Toutes les lignes d'un envoi par classe doivent être de cette classe.".into());
+            }
         }
         let names = columns.join(",");
         let marks = (1..=columns.len() + 4).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
@@ -374,7 +418,23 @@ mod tests {
         assert_eq!(state["sections"]["identity"]["data"]["level"], 41);
         assert!(state["sections"].get("warnings").is_none());
         assert!(db.state("groki-schlingue").unwrap().is_some());
+        assert!(db.state("Player-1-ABC").unwrap().is_some(), "GUID as it is");
         assert!(db.state("personne").unwrap().is_none());
+        // Accents: lowered by Rust, found by name-realm and by name.
+        let mut accent = capture(NOW - 100);
+        accent["guid"] = json!("Player-2-DEF");
+        accent["name"] = json!("Élodie");
+        accent["realm"] = json!("Écarlate");
+        db.record_snapshot(&accent, NOW).unwrap();
+        assert_eq!(db.state("élodie-écarlate").unwrap().unwrap()["name"], "Élodie");
+        assert_eq!(db.state("ÉLODIE").unwrap().unwrap()["realm"], "Écarlate");
+        // Same name on two realms: the name alone is refused, name-realm picks the right one.
+        let mut twin = capture(NOW - 100);
+        twin["guid"] = json!("Player-3-GHI");
+        twin["realm"] = json!("Autre");
+        db.record_snapshot(&twin, NOW).unwrap();
+        assert!(db.state("groki").unwrap_err().contains("groki-schlingue"));
+        assert_eq!(db.state("groki-autre").unwrap().unwrap()["realm"], "Autre");
         assert!(db.record_snapshot(&json!({"guid":"x","name":"a","capturedAt":NOW}), NOW).is_err());
         assert!(db.record_snapshot(&json!({"guid":"Player-1","name":"a","capturedAt":NOW + 9999}), NOW).is_err());
     }
@@ -397,6 +457,17 @@ mod tests {
             {"class":"PALADIN","spec":"protection","faction":"Horde","slot":"Chest","item_id":6542,
              "min_level":10,"max_level":10,"rank":2,"score":1.56,"flag":1}]});
         db.ingest(&picks, NOW).unwrap();
+        // Re-ingesting another class with a class-scoped reset keeps the paladin rows.
+        let warrior = json!({"table":"gear_picks","source":"GearQuest","class":"WARRIOR","reset":true,"rows":[
+            {"class":"WARRIOR","spec":"protection","faction":"Horde","slot":"Chest","item_id":1,"min_level":10,"max_level":10,"rank":1}]});
+        db.ingest(&warrior, NOW).unwrap();
+        db.ingest(&warrior, NOW).unwrap();
+        let picks_now: i64 = db.conn.query_row("SELECT COUNT(*) FROM gear_picks", [], |r| r.get(0)).unwrap();
+        assert_eq!(picks_now, 2, "one PALADIN row kept, one WARRIOR row");
+        let mixed = json!({"table":"gear_picks","source":"GearQuest","class":"WARRIOR","rows":[{"class":"PALADIN"}]});
+        assert!(db.ingest(&mixed, NOW).is_err());
+        assert!(db.ingest(&json!({"table":"items","source":"x","class":"WARRIOR","rows":[]}), NOW).is_err());
+        db.conn.execute("DELETE FROM gear_picks WHERE class='WARRIOR'", []).unwrap();
         let counts = db.counts().unwrap();
         assert_eq!(counts["ah_prices"], 3);
         assert_eq!(counts["items"], 1);
@@ -415,8 +486,14 @@ mod tests {
             let mut db = Db::open(&path).unwrap();
             db.record_snapshot(&capture(NOW - 10), NOW).unwrap();
         }
+        // A base from before `name_realm`: the column is added and filled on opening.
+        {
+            let db = Db::open(&path).unwrap();
+            db.conn.execute("UPDATE characters SET name_realm=NULL", []).unwrap();
+        }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.counts().unwrap()["snapshots"], 1);
+        assert!(db.state("groki-schlingue").unwrap().is_some());
         drop(db);
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));

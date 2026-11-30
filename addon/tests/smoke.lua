@@ -220,6 +220,10 @@ assert(#s.currencies == 1 and s.currencies[1].id == 3001 and s.currencies[1].qua
 assert(s.stats.dodge == 5.12 and s.stats.defense == 135 and s.stats.stamina == 63 and s.stats.armor == 1650)
 assert(#s.bank == 23 and s.bank[1].bag == -1, 'bank read while open')
 assert(#s.writs == 1 and s.writs[1].id == 3123 and s.writs[1].inQuestLog == true, 'writ in bags and quest log')
+-- Writs by the start of their name; a word merely containing "writ" is not one.
+local isWrit = LaTaverneAPI.Sections.IsWrit
+assert(isWrit("Commission d’artisan : test") and isWrit("Craftsman's Writ - Dense Weightstone") and isWrit("Writ of Safe Passage"))
+assert(not isWrit("Writhing Haunt Bracers") and not isWrit("Bottes de la commission") and not isWrit(nil))
 -- Same session, logout: everything answers empty.
 now = now + 300
 loggingOut()

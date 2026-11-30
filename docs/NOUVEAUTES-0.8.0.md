@@ -303,3 +303,22 @@ commité.**
 - Essai réel (`real_grimoire_guide`, ignoré par défaut) : le chemin du bouton contre le VPS → « Guide de
   13 étapes copié », chaîne `!PS1!` de 3 190 caractères.
 - Fichiers : `src/grimoire.rs`, `src/addon_view.rs`, `src/ui_addon.rs`.
+
+## Corrections après la revue de la PR #2 (30 novembre 2026)
+
+Les cinq points importants de la revue sont corrigés et testés ; **les points 1 et 3 touchent le serveur et
+n'agiront qu'après un nouveau déploiement** (le bouton du guide, qui demande désormais par GUID, en a besoin).
+1. **Réingestion d'une classe** : la remise à zéro d'une table GearQuest ne vise plus que la classe envoyée
+   (`class` dans l'envoi, refus d'un lot mélangé) ; l'outil `grimoire` envoie `gear_picks` / `gear_facts`
+   classe par classe. Ajouter `--classes WARRIOR` ne supprime plus les classements du paladin.
+2. **Envois ratés** : l'archive garde les fichiers non envoyés (serveur injoignable, 5xx, 429) et les renvoie
+   aux passages suivants (« N envoi(s) en attente ») ; un `etat_actuel.json` manquant ou en retard est
+   reconstruit puis renvoyé.
+3. **Recherche du personnage** : clé « nom-royaume » mise en minuscules par Rust (accents), GUID comparé tel
+   quel, nom porté par plusieurs personnages refusé avec la forme à utiliser ; base existante complétée à
+   l'ouverture (colonne `characters.name_realm`).
+4. **Copie du guide** : faite par la boucle principale de l'application dès la réception, quelle que soit la
+   page affichée ; le message nomme le personnage ; la demande se fait par GUID.
+5. **Commissions** : reconnues au début du nom (« Commission… », « Writ … ») ou par « Craftsman's Writ » ;
+   « Writhing … » n'en est plus une.
+Tests : application 213, API 35, outil `grimoire` 12, Lua de l'addon : OK.

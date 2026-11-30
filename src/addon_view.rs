@@ -452,15 +452,12 @@ impl AddonPanel {
         // Grimoire: the personal Polestar guide, made on the server from the latest state sent.
         if self.grimoire.reachable() {
             ui.add_space(6.);
-            if let Some(import) = self.grimoire.take_guide() {
-                ui.ctx().copy_text(import);
-            }
             ui.horizontal_wrapped(|ui| {
                 if ui.add_enabled(!self.grimoire.guide_busy(), egui::Button::new("Générer mon guide Polestar"))
                     .on_hover_text("Plan d'équipement (GearQuest), réputation DSL et commissions, à partir du dernier relevé envoyé au Grimoire. La chaîne est copiée dans le presse-papiers.")
                     .clicked()
                 {
-                    self.grimoire.request_guide(&s.name, "protection");
+                    self.grimoire.request_guide(&s.guid, &s.name, "protection");
                 }
                 if self.grimoire.guide_busy() { ui.spinner(); }
             });
