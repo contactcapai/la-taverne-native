@@ -306,7 +306,10 @@ commité.**
 
 ## Corrections après la revue de la PR #2 (30 novembre 2026)
 
-Les cinq points importants de la revue sont corrigés et testés ; **les points 1 et 3 touchent le serveur et
+Les cinq points importants de la revue sont corrigés et testés ; **déployés sur le VPS en `native-20261130-r3`**
+(sauvegarde `backups/avant-revue-*`, 35 tests sur le serveur, essai en conteneur jetable : guide trouvé par GUID,
+nom-royaume et nom ; bascule de l'API et de la passerelle ; depuis le portable, guide demandé par GUID →
+« Guide de Groki (13 étapes) copié », chaîne acceptée par Polestar). Avant ce déploiement, **les points 1 et 3 touchaient le serveur et
 n'agiront qu'après un nouveau déploiement** (le bouton du guide, qui demande désormais par GUID, en a besoin).
 1. **Réingestion d'une classe** : la remise à zéro d'une table GearQuest ne vise plus que la classe envoyée
    (`class` dans l'envoi, refus d'un lot mélangé) ; l'outil `grimoire` envoie `gear_picks` / `gear_facts`
