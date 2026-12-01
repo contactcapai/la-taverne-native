@@ -648,7 +648,7 @@ mod tests {
             "../addon/tests/generated-diag-snapshot.lua"
         ))
         .unwrap();
-        assert_eq!(s.addon_version, "0.6.1");
+        assert_eq!(s.addon_version, "0.6.2");
         assert!(s.sources.is_empty());
         let diag = s.diag.expect("diag");
         assert_eq!(diag.comm, "ok");

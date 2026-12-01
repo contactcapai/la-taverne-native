@@ -94,13 +94,18 @@ function character.logout()
     GetNumSkillLines = function() return 0 end
     GetNumFactions = function() return 0 end
     GetQuestsCompleted = function() return {} end
-    GetNumQuestLogEntries = function() return 0, 0 end
+    -- WoW Forever at logout (Groki, 1 Dec 2026): quest titles without level, objectives nor completion.
+    GetQuestLogTitle = function(i)
+        if i == 1 then return 'Durotar', 0, nil, true, false, nil, nil, 0 end
+        return 'Commission d’artisan : test', 0, nil, false, false, nil, nil, 5001
+    end
+    GetNumQuestLeaderBoards = function() return 0 end
     GetTalentTabInfo = function() return 'Arbre', 'icon', 0, 'file' end
     GetTalentInfo = function() return 'Talent', 'icon', 1, 1, 0, 5 end
     GetNumSpellTabs = function() return 0 end
     C_CurrencyInfo = {GetCurrencyListSize = function() return 0 end, GetCurrencyListInfo = function() end}
     UnitArmor = function() return 0, 0 end
-    GetMoney = function() return 120000 end -- Still answers: the fresh value must win.
+    GetMoney = function() return 0 end -- WoW Forever answers 0 at logout.
 end
 character.on()
 -- Blizzard's globals are never written by the addon: a written global is tainted, and the game then
@@ -125,7 +130,7 @@ assert(LaTaverneExport:find('Métier 5', 1, true), 'nil profession slots must no
 assert(LaTaverneExport:find('"count":7', 1, true))
 assert(reloads == 0)
 assert(LaTaverneExport:find('"warnings":[]', 1, true), 'empty lists must stay JSON arrays')
-assert(LaTaverneExport:find('"addonVersion":"0.6.1"', 1, true))
+assert(LaTaverneExport:find('"addonVersion":"0.6.2"', 1, true))
 assert(LaTaverneExport:find('Durotar Supply and Logistics', 1, true) and LaTaverneExport:find('Faveur marchande', 1, true))
 local valid = LaTaverneExport
 combat = true
@@ -242,13 +247,15 @@ handler(nil, 'PLAYER_LOGOUT')
 e, b, p = counts(LaTaverneAPI.snapshot)
 assert(e == 17 and b == 46 and p == 5, 'logout must not erase equipment, bags or professions')
 s = LaTaverneAPI.snapshot
-assert(s.money == 120000, 'a value still read at logout is the fresh one')
+assert(s.money == 123456 and s.fieldCapturedAt.money == now - 300, 'money read as 0 at logout keeps the session value')
+assert(s.questLog[1].level == 20 and s.questLog[1].objectives[1].text == 'Barre de cuivre : 3/5',
+    'quest log degraded at logout keeps the session reading')
 assert(s.xp.max == 8800 and s.position.x == 51.23 and s.stats.armor == 1650, 'values kept when unreadable')
 assert(#s.reputations == 2 and #s.questsCompleted == 3 and #s.questLog == 1 and #s.spells == 2 and #s.currencies == 1)
 assert(s.talents[2].points == 11, 'zero-point talent tabs at logout must not erase talents')
 assert(#s.skills == 2 and #s.bank == 23 and #s.writs == 1)
 assert(LaTaverneExport:find('dernier relevé conservé : équipement, sacs, métiers, compétences, quêtes terminées, '
-    .. 'journal de quêtes, talents, sorts, monnaies, réputations.', 1, true), 'one warning lists kept sections')
+    .. 'talents, sorts, monnaies, réputations.', 1, true), 'one warning lists kept sections')
 assert(not LaTaverneExport:find('banque', 1, true), 'keeping the bank is normal')
 assert(LaTaverneAPI.snapshot.fieldCapturedAt.bags == now - 300, 'kept sections keep their own date')
 assert(LaTaverneAPI.snapshot.capturedAt == now)

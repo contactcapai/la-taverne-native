@@ -147,6 +147,10 @@ local SECTIONS = {
 }
 -- Single values: kept when this reading could not get them.
 local VALUES = { "money", "xp", "position", "stats" }
+-- At PLAYER_LOGOUT the WoW Forever client answers 0 for the money, and quest titles without level,
+-- objectives or completion (seen on Groki, 1 Dec 2026). Those keep the session's last reading,
+-- which the money and quest events keep current.
+local LOGOUT_KEPT = { money = true, questLog = true }
 local function mergeReputations(s, prev)
     local fresh, old = s.reputations or array(), prev and prev.reputations or {}
     local key = function(r) return (tonumber(r.id) or 0) > 0 and r.id or r.name end
@@ -167,9 +171,18 @@ local function mergeReputations(s, prev)
 end
 -- Field-by-field merge: an empty or missing section never replaces a filled one
 -- (at PLAYER_LOGOUT the inventory, bag and profession APIs answer empty).
-local function mergeSnapshot(s, prev)
+local function mergeSnapshot(s, prev, atLogout)
     s.fieldCapturedAt = {}
     local keptLabels = {}
+    local quiet = {}
+    if atLogout and prev then
+        for key in pairs(LOGOUT_KEPT) do
+            local old = prev[key]
+            if (type(old) == "table" and filled(old)) or (type(old) ~= "table" and old ~= nil) then
+                s[key] = nil; quiet[key] = true
+            end
+        end
+    end
     for _, section in ipairs(SECTIONS) do
         local key, label, test = section[1], section[2], section[3] or filled
         if type(s[key]) == "table" and test(s[key]) then
@@ -177,7 +190,7 @@ local function mergeSnapshot(s, prev)
         elseif prev and type(prev[key]) == "table" and test(prev[key]) then
             s[key] = prev[key]
             s.fieldCapturedAt[key] = stampOf(prev, key)
-            if not section[4] then keptLabels[#keptLabels + 1] = label end
+            if not section[4] and not quiet[key] then keptLabels[#keptLabels + 1] = label end
         end
     end
     for _, key in ipairs(VALUES) do
@@ -237,14 +250,14 @@ local function item(id, link, slot, count)
     local itemString = type(link) == "string" and link:match("item:[%-%d:]+") or nil
     return { id = id, name = name or ("Objet " .. tostring(id)), slot = slot, count = count or 1, itemString = itemString }
 end
-local function capture()
+local function capture(atLogout)
     if not ready or (InCombatLockdown and InCombatLockdown()) then return false end
     local name, realm = UnitFullName("player")
     local guid = UnitGUID("player")
     if not name or not guid then return false end
     local _, _, _, interface = GetBuildInfo()
     local s = {
-        schemaVersion = 1, addonVersion = "0.6.1", capturedAt = GetServerTime(),
+        schemaVersion = 1, addonVersion = "0.6.2", capturedAt = GetServerTime(),
         interface = interface, guid = guid, name = name, realm = realm or GetRealmName(),
         level = UnitLevel("player"), race = UnitRace("player"),
         className = UnitClass("player"), faction = UnitFactionGroup("player") or "",
@@ -339,7 +352,7 @@ local function capture()
         else s.warnings[#s.warnings + 1] = "Atelier : relevé indisponible, ouvrez le métier puis réessayez." end
     end
     if LaTaverneAPI.diag then s.diag = LaTaverneAPI.diag end
-    mergeSnapshot(s, previousSnapshot(guid))
+    mergeSnapshot(s, previousSnapshot(guid), atLogout)
     if LaTaverneAPI.Sections then
         s.writs = LaTaverneAPI.Sections.Writs(s, array)
         s.fieldCapturedAt.writs = s.fieldCapturedAt.bags
@@ -377,10 +390,10 @@ local function capture()
     LaTaverneAPI.snapshot = s
     return true
 end
-local function safeCapture()
+local function safeCapture(atLogout)
     if collecting then return false end
     collecting = true
-    local ok, result = pcall(capture)
+    local ok, result = pcall(capture, atLogout)
     collecting = false
     if not ok then
         LaTaverneAPI.lastError = "Relevé impossible ; le dernier relevé est conservé."
@@ -417,7 +430,7 @@ end
 local BANK_EVENTS = { BANKFRAME_OPENED = true, BANKFRAME_CLOSED = true, PLAYERBANKSLOTS_CHANGED = true }
 frame:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_LOGIN" then ready = true; schedule()
-    elseif event == "PLAYER_LOGOUT" then safeCapture()
+    elseif event == "PLAYER_LOGOUT" then safeCapture(true)
     elseif BANK_EVENTS[event] then
         -- The bank is only readable while open: read it now, write it with the next capture.
         local sections = LaTaverneAPI.Sections

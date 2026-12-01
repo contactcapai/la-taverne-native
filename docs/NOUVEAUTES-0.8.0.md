@@ -10,7 +10,7 @@ privée sur le serveur du groupe, pour produire des guides Polestar personnels.
 
 | Étape | Quoi | État |
 |---|---|---|
-| 1 | Addon LaTaverne **0.6.0** : relevé complet (argent, xp, position, banque, réputations, quêtes, talents, sorts, monnaies, commissions, caractéristiques), plus rien d'effacé à la déconnexion, `/taverne releve` ; **0.6.1** : réputations et sorts par les API modernes de Forever | 0.6.0 essayée en jeu, 0.6.1 testée hors jeu |
+| 1 | Addon LaTaverne **0.6.0** : relevé complet (argent, xp, position, banque, réputations, quêtes, talents, sorts, monnaies, commissions, caractéristiques), plus rien d'effacé à la déconnexion, `/taverne releve` ; **0.6.1** : réputations et sorts par les API modernes de Forever ; **0.6.2** : argent et quêtes gardés à la déconnexion | 0.6.1 essayée en jeu, 0.6.2 testée hors jeu |
 | 2 | Client : archive datée + `etat_actuel.json`, prix Auctionator (7 099 objets « PvE Horde ») | testé sur les vrais fichiers |
 | 3 | Serveur : base SQLite, API `/v1/grimoire`, outil `grimoire` d'ingestion Polestar/GearQuest | **déployé** |
 | 4 | Générateur de guides Polestar, identique au prototype, chaîne acceptée par Polestar | **déployé** (`native-20261130-r2`) |
@@ -20,7 +20,7 @@ privée sur le serveur du groupe, pour produire des guides Polestar personnels.
 aussi au Grimoire » ; jouer avec l'addon 0.6 puis se déconnecter ; dans la fiche du personnage, « Générer mon
 guide Polestar » ; en jeu `/polestar import`, coller, Importer.
 
-**Pas encore fait** : essai en jeu de l'addon 0.6.1 et de l'import Polestar ; talents par l'arbre de traits
+**Pas encore fait** : essai en jeu de l'addon 0.6.2 et de l'import Polestar ; talents par l'arbre de traits
 (`C_Traits`) sur Forever ; plans réputation / métier /
 programme du jour (seul `type=gear` existe) ; tables `writs` et `facts` (sources web) ; addon pack Polestar ;
 version de l'application non changée (0.7.0 pas encore publiée) ; commité sur la branche locale
@@ -133,6 +133,18 @@ n'a ni `GetFactionInfo` ni les onglets du grimoire (`GetNumSpellTabs`) : il a le
 
 **À vérifier en jeu** : après `/taverne releve`, l'avertissement ne nomme plus que compétences et talents ;
 réputations (dont Durotar Supply and Logistics) et sorts sont remplis ; `/taverne diag` pour les talents.
+
+### Addon 0.6.2 — la déconnexion n'abîme plus l'argent ni le journal de quêtes (1er décembre 2026)
+Essai en jeu de la 0.6.1 (Groki, `/taverne releve` à 7 h 55 puis déconnexion à 7 h 56) : plus de message de
+Blizzard ; 15 réputations dont « Transports logistiques Durotar » (nom français de Durotar Supply and
+Logistics, id 2587, Amical 3175), 88 sorts, 55 objets en banque, 469 quêtes terminées, 3 commissions,
+Faveur marchande 20. L'avertissement ne nomme plus que « compétences, talents ».
+
+Mais à la déconnexion, le client Forever répond **0 pour l'argent** (23 po 25 pa 87 pc à 7 h 55, 0 à 7 h 56) et
+des quêtes **sans niveau, sans objectif ni état « terminée »** (52 objectifs → 0). Le relevé de déconnexion
+écrasait les bonnes valeurs. Désormais, à `PLAYER_LOGOUT`, l'argent et le journal de quêtes gardent le dernier
+relevé de la session (tenu à jour par `PLAYER_MONEY` et `QUEST_LOG_UPDATE`), avec sa date, sans avertissement.
+`smoke.lua` simule exactement cette déconnexion.
 
 ## Étape 2 — Client : archive locale et prix Auctionator (30 novembre 2026)
 
