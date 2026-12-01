@@ -5,6 +5,7 @@
 //!   grimoire etat <personnage>
 //!   grimoire guide <personnage> [--spec protection] [--sortie fichier] [--json fichier]
 //!   grimoire comptes
+//!   grimoire codex [--build 1.60.1.71139] [--essai]   (tables du client Forever, wago.tools)
 //! Server: TAVERNE_GRIMOIRE_URL (default: the group server) and the personal key, from
 //! TAVERNE_GRIMOIRE_KEY or %LOCALAPPDATA%/LaTaverneNative/grimoire.key.
 #[allow(dead_code)]
@@ -12,6 +13,8 @@
 mod addon;
 #[path = "../grimoire_ingest.rs"]
 mod grimoire_ingest;
+#[path = "../codex_wago.rs"]
+mod codex_wago;
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -128,6 +131,43 @@ fn ingest(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Le Codex : objets et factions du client Forever (wago.tools), envoyés au Grimoire.
+fn codex(args: &[String]) -> Result<(), String> {
+    let cache = key_file().with_file_name("codex-cache");
+    let started = std::time::Instant::now();
+    let wago = codex_wago::Wago::connect(&cache, option(args, "--build"))?;
+    let rows = codex_wago::read(&wago)?;
+    println!("wago.tools, build {} (cache : {}), lu en {:.1} s :", wago.build, cache.display(), started.elapsed().as_secs_f32());
+    let with_fr = rows.items.iter().filter(|i| i["name_fr"].is_string()).count();
+    let sided = |s: i64| rows.items.iter().filter(|i| i["side"] == json!(s)).count();
+    let restricted = rows.items.iter().filter(|i| i["class_mask"].is_i64()).count();
+    println!("  items    {:>7}  (noms FR : {with_fr}, Alliance seule : {}, Horde seule : {}, réservés à des classes : {restricted})",
+        rows.items.len(), sided(1), sided(2));
+    println!("  factions {:>7}", rows.factions.len());
+    for id in [19019, 2840, 6948] {
+        if let Some(item) = rows.items.iter().find(|i| i["id"] == json!(id)) {
+            println!("  · {id} : {} / {}", item["name_en"], item["name_fr"]);
+        }
+    }
+    if let Some(f) = rows.factions.iter().find(|f| f["id"] == json!(2587)) {
+        println!("  · faction 2587 : {} / {}", f["name_en"], f["name_fr"]);
+    }
+    if args.iter().any(|a| a == "--essai") {
+        println!("Essai : rien n'a été envoyé.");
+        return Ok(());
+    }
+    let api = Api::from_env()?;
+    for (table, rows) in [("items", &rows.items), ("factions", &rows.factions)] {
+        for (i, chunk) in rows.chunks(BATCH).enumerate() {
+            api.post("/v1/grimoire/knowledge", &json!({"table": table, "source": codex_wago::SOURCE,
+                "sourceVersion": wago.build, "reset": i == 0, "rows": chunk}))?;
+        }
+        println!("Envoyé : {table} ({}) {} lignes", codex_wago::SOURCE, rows.len());
+    }
+    print_counts(&api.get("/v1/grimoire/counts")?);
+    Ok(())
+}
+
 fn send(args: &[String]) -> Result<(), String> {
     let archive = PathBuf::from(option(args, "--archive").ok_or("--archive <dossier> requis.")?);
     let api = Api::from_env()?;
@@ -169,6 +209,7 @@ fn run() -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("ingerer") => ingest(&args),
         Some("envoyer") => send(&args),
+        Some("codex") => codex(&args),
         Some("etat") => {
             let who = args.get(1).ok_or("grimoire etat <personnage>")?;
             let state = Api::from_env()?.get(&format!("/v1/grimoire/state/{who}"))?;
@@ -204,7 +245,7 @@ fn run() -> Result<(), String> {
             print_counts(&Api::from_env()?.get("/v1/grimoire/counts")?);
             Ok(())
         }
-        _ => Err("usage : grimoire ingerer [--addons <dossier>] [--classes PALADIN,…] [--essai] | envoyer --archive <dossier> | etat <personnage> | guide <personnage> | comptes".into()),
+        _ => Err("usage : grimoire ingerer [--addons <dossier>] [--classes PALADIN,…] [--essai] | envoyer --archive <dossier> | etat <personnage> | guide <personnage> | comptes | codex [--build b] [--essai]".into()),
     }
 }
 fn main() {

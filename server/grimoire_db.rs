@@ -68,7 +68,8 @@ CREATE INDEX IF NOT EXISTS ah_prices_item ON ah_prices(item_id, realm_faction);
 /// Reference tables the ingestion may fill, with their columns. Values that are JSON
 /// (objects, arrays) are stored as text.
 const TABLES: [(&str, &[&str]); 9] = [
-    ("items", &["id", "name_en", "name_fr", "quality", "ilvl", "req_level", "slot", "armor_type", "stats", "sources"]),
+    ("items", &["id", "name_en", "name_fr", "quality", "ilvl", "req_level", "slot", "armor_type", "stats", "sources",
+        "item_class", "subclass", "class_mask", "side", "bonding", "sell_price", "icon"]),
     ("quests", &["id", "title_en", "title_fr", "level", "min_level", "faction", "start_npc", "end_npc", "zone", "pre", "rewards", "elite"]),
     ("npcs", &["id", "name_en", "name_fr", "faction", "roles", "spots", "level"]),
     ("recipes", &["spell_id", "item_id", "profession", "skill_req", "reagents", "recipe_item_id", "sources"]),
@@ -79,8 +80,20 @@ const TABLES: [(&str, &[&str]); 9] = [
     ("writs", &["item_id", "name_fr", "tier", "rep", "item_requested", "customer", "zone", "profession", "skill"]),
 ];
 /// Columns added after the first deployment (30/11/2026): created on an existing file.
-const ADDED: [(&str, &str, &str); 3] =
-    [("quests", "elite", "INTEGER"), ("gear_picks", "ord", "INTEGER"), ("characters", "name_realm", "TEXT")];
+/// Items (1/12/2026, Codex): item class and subclass, classes allowed (bit mask, null = all),
+/// side (1 Alliance, 2 Horde, null = both), binding, sell price (copper), icon file id.
+const ADDED: [(&str, &str, &str); 10] = [
+    ("quests", "elite", "INTEGER"),
+    ("gear_picks", "ord", "INTEGER"),
+    ("characters", "name_realm", "TEXT"),
+    ("items", "item_class", "INTEGER"),
+    ("items", "subclass", "INTEGER"),
+    ("items", "class_mask", "INTEGER"),
+    ("items", "side", "INTEGER"),
+    ("items", "bonding", "INTEGER"),
+    ("items", "sell_price", "INTEGER"),
+    ("items", "icon", "INTEGER"),
+];
 /// "groki-schlingue": lowercased by Rust (SQLite's lower() leaves accents as they are).
 fn name_realm(name: &str, realm: &str) -> String {
     format!("{name}-{realm}").to_lowercase()
@@ -474,6 +487,16 @@ mod tests {
         assert_eq!(counts["gear_picks"], 1);
         let stats: String = db.conn.query_row("SELECT name_en FROM items WHERE id=9", [], |r| r.get(0)).unwrap();
         assert_eq!(stats, "Nine");
+        // Codex rows (wago.tools): class, side and binding columns, added on an existing file.
+        let codex = json!({"table":"items","source":"wago.tools","sourceVersion":"1.60.1.71139","reset":true,"rows":[
+            {"id":2840,"name_en":"Copper Bar","name_fr":"Barre de cuivre","item_class":7,"subclass":7,
+             "class_mask":null,"side":null,"bonding":0,"sell_price":10,"icon":133217},
+            {"id":5000,"name_en":"Horde Only","item_class":4,"subclass":4,"class_mask":2,"side":2}]});
+        assert_eq!(db.ingest(&codex, NOW).unwrap(), 2);
+        let (side, mask, sell): (i64, i64, Option<i64>) = db.conn
+            .query_row("SELECT side, class_mask, sell_price FROM items WHERE id=5000", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        assert_eq!((side, mask, sell), (2, 2, None));
         assert!(db.ingest(&json!({"table":"characters","source":"x","rows":[]}), NOW).is_err(), "personal tables are not writable");
         assert!(db.ingest(&json!({"table":"items","source":"","rows":[]}), NOW).is_err());
         let too_many: Vec<Value> = (0..=MAX_ROWS).map(|i| json!({"id": i})).collect();
