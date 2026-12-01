@@ -1,7 +1,10 @@
 # Télécharge les outils tiers du Jukebox depuis leurs sources officielles,
 # vérifie taille et SHA-256 (assets/music-tools/manifest.json, identiques aux
-# constantes de src/local_youtube.rs), puis les compresse en .gz pour
-# include_bytes!. Ces binaires ne sont pas versionnés dans le dépôt.
+# constantes de src/local_youtube.rs), puis les compresse en .gz.
+# Depuis la 0.8, ces .gz ne sont plus dans l’exécutable : ils se déposent une fois
+# sur le serveur de mises à jour (updates/music-tools/<version>/), et l’application
+# les télécharge au premier usage du Jukebox. Inutile pour compiler.
+# Ces binaires ne sont pas versionnés dans le dépôt.
 param([switch]$Force)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'

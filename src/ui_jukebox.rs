@@ -163,13 +163,15 @@ impl App {
                     ui.label(RichText::new(&song.title).size(21.).color(GOLD));
                     let preparing = host && self.music.is_some() && self.jukebox.position_ms == 0;
                     let label = if self.jukebox_ui.playback_error.is_some() {
-                        "Lecture interrompue"
+                        "Lecture interrompue".to_string()
                     } else if self.jukebox.paused {
-                        "En pause"
+                        "En pause".into()
                     } else if preparing {
-                        "Préparation du morceau…"
+                        // First playback on this PC: FFmpeg downloads first.
+                        crate::local_youtube::preparation()
+                            .unwrap_or_else(|| "Préparation du morceau…".into())
                     } else {
-                        "En lecture"
+                        "En lecture".into()
                     };
                     ui.horizontal(|ui| {
                         if preparing {
@@ -293,7 +295,11 @@ impl App {
         if self.music_search_worker.is_some() {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Recherche en cours…");
+                // First search on this PC: the tools download first, with their progress.
+                ui.label(
+                    crate::local_youtube::preparation()
+                        .unwrap_or_else(|| "Recherche en cours…".into()),
+                );
             });
         }
         if self.jukebox_ui.pending.is_some() {

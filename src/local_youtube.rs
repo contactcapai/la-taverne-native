@@ -16,44 +16,88 @@ use std::{
 };
 use tokio::{io::AsyncReadExt, process::Command};
 
+/// The jukebox's third-party tools. Since 0.8 they are no longer inside the executable: they are
+/// downloaded once, at first use, from the update server (`<updates>/music-tools/<version>/<name>.gz`),
+/// and checked against the size and SHA-256 below, which the signed executable carries. An update
+/// of La Taverne that keeps the same tools downloads nothing. Tools already extracted by an
+/// earlier version (same folder) are used as they are.
 struct Tool {
     name: &'static str,
     size: u64,
     sha256: &'static str,
-    compressed: &'static [u8],
 }
+const TOOLS_VERSION: &str = "2026.10.26-v1";
 const TOOLS: &[Tool] = &[
     Tool {
         name: "yt-dlp.exe",
         size: 23575744,
         sha256: "f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d",
-        compressed: include_bytes!("../assets/music-tools/yt-dlp.exe.gz"),
     },
     Tool {
         name: "node.exe",
         size: 85119640,
         sha256: "c5ff4c736112dd483c750fd4149d30c8a116db1a49b8b3ec88be4b65e6c86c19",
-        compressed: include_bytes!("../assets/music-tools/node.exe.gz"),
     },
     Tool {
         name: "ffmpeg.exe",
         size: 227398656,
         sha256: "09948d4cdd0650da6ff5a87577469f2a218dc2615ae379f8f734d24c49de0f73",
-        compressed: include_bytes!("../assets/music-tools/ffmpeg.exe.gz"),
     },
 ];
+/// Where the tools are served when the build names no update channel.
+const DEFAULT_UPDATES: &str = "https://taverne-native.esportdessacres.fr/updates/native.json";
 static PREPARING: Mutex<()> = Mutex::new(());
+/// Tools whose SHA-256 was checked during this session: later uses only check the size.
+static VERIFIED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// Download in progress (tool, bytes written, bytes to write for all the tools needed now).
+static PROGRESS: Mutex<Option<(&'static str, u64, u64)>> = Mutex::new(None);
+
 fn stopped(stop: &AtomicBool) -> bool {
     stop.load(Ordering::Acquire)
 }
+/// « Préparation du Jukebox (une seule fois) : téléchargement de node.exe, 42 % » while the
+/// tools download; `None` otherwise.
+pub fn preparation() -> Option<String> {
+    let progress = PROGRESS.lock().ok()?;
+    let (name, done, total) = (*progress)?;
+    let percent = if total == 0 { 0 } else { done * 100 / total };
+    Some(format!("Préparation du Jukebox (une seule fois) : téléchargement de {name}, {percent} %"))
+}
+fn set_progress(value: Option<(&'static str, u64, u64)>) {
+    if let Ok(mut progress) = PROGRESS.lock() {
+        *progress = value;
+    }
+}
 
-fn valid_file(path: &Path, tool: &Tool, stop: &AtomicBool) -> bool {
+/// `<folder of the update manifest>/music-tools/<version>/`. `TAVERNE_MUSIC_TOOLS_URL` replaces
+/// it (tests, a local copy); HTTPS is required except on this PC.
+fn tools_url() -> Result<reqwest::Url, String> {
+    let base = match std::env::var("TAVERNE_MUSIC_TOOLS_URL") {
+        Ok(url) if !url.trim().is_empty() => format!("{}/", url.trim().trim_end_matches('/')),
+        _ => {
+            let manifest = option_env!("TAVERNE_NATIVE_UPDATE_URL")
+                .filter(|u| !u.is_empty())
+                .unwrap_or(DEFAULT_UPDATES);
+            let manifest =
+                reqwest::Url::parse(manifest).map_err(|_| "Adresse des mises à jour invalide.")?;
+            manifest
+                .join(&format!("music-tools/{TOOLS_VERSION}/"))
+                .map_err(|_| "Adresse des outils du Jukebox invalide.")?
+                .to_string()
+        }
+    };
+    let url = reqwest::Url::parse(&base).map_err(|_| "Adresse des outils du Jukebox invalide.")?;
+    let local = url.host_str().is_some_and(|h| h == "127.0.0.1" || h == "localhost");
+    if url.scheme() != "https" && !(local && url.scheme() == "http") {
+        return Err("Les outils du Jukebox ne se téléchargent qu’en HTTPS.".into());
+    }
+    Ok(url)
+}
+
+fn hash_matches(path: &Path, tool: &Tool, stop: &AtomicBool) -> bool {
     let Ok(mut file) = fs::File::open(path) else {
         return false;
     };
-    if file.metadata().map(|m| m.len()).ok() != Some(tool.size) {
-        return false;
-    }
     let mut hash = Sha256::new();
     let mut bytes = [0u8; 65536];
     loop {
@@ -68,6 +112,73 @@ fn valid_file(path: &Path, tool: &Tool, stop: &AtomicBool) -> bool {
     }
     format!("{:x}", hash.finalize()) == tool.sha256
 }
+/// Size every time; SHA-256 once per session and file.
+fn valid_file(path: &Path, tool: &Tool, stop: &AtomicBool) -> bool {
+    if fs::metadata(path).map(|m| m.len()).ok() != Some(tool.size) {
+        return false;
+    }
+    if VERIFIED.lock().is_ok_and(|v| v.iter().any(|p| p == path)) {
+        return true;
+    }
+    let valid = hash_matches(path, tool, stop);
+    if valid {
+        if let Ok(mut verified) = VERIFIED.lock() {
+            verified.push(path.to_path_buf());
+        }
+    }
+    valid
+}
+fn forget(path: &Path) {
+    if let Ok(mut verified) = VERIFIED.lock() {
+        verified.retain(|p| p != path);
+    }
+}
+
+/// Writes `tool`, decompressed from `compressed`, to `temporary`, and checks its size and
+/// SHA-256. `done`/`total`: progress over all the tools prepared now.
+fn unpack(
+    compressed: impl Read,
+    tool: &'static Tool,
+    temporary: &Path,
+    stop: &AtomicBool,
+    done: u64,
+    total: u64,
+) -> Result<(), String> {
+    let mut target = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(temporary)
+        .map_err(|e| e.to_string())?;
+    let mut decoder = flate2::read::GzDecoder::new(compressed);
+    let mut hash = Sha256::new();
+    let mut written = 0u64;
+    let mut bytes = [0u8; 65536];
+    loop {
+        if stopped(stop) {
+            return Err("Préparation arrêtée.".into());
+        }
+        let n = decoder.read(&mut bytes).map_err(|_| {
+            "Téléchargement des outils du Jukebox interrompu ou endommagé. Réessayez."
+        })?;
+        if n == 0 {
+            break;
+        }
+        written += n as u64;
+        if written > tool.size {
+            return Err("Outil musical de taille incorrecte.".into());
+        }
+        hash.update(&bytes[..n]);
+        target.write_all(&bytes[..n]).map_err(|e| e.to_string())?;
+        set_progress(Some((tool.name, done + written, total)));
+    }
+    if written != tool.size || format!("{:x}", hash.finalize()) != tool.sha256 {
+        return Err(
+            "L’empreinte d’un outil musical téléchargé est incorrecte. Réessayez plus tard.".into(),
+        );
+    }
+    target.sync_all().map_err(|e| e.to_string())
+}
+
 fn tools(stop: &AtomicBool, playback: bool) -> Result<PathBuf, String> {
     if !cfg!(windows) {
         return Err("La lecture YouTube locale est disponible sur Windows.".into());
@@ -82,58 +193,65 @@ fn tools(stop: &AtomicBool, playback: bool) -> Result<PathBuf, String> {
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
     };
-    let root = model::data_dir().join("music-tools/2026.10.26-v1");
+    let root = model::data_dir().join("music-tools").join(TOOLS_VERSION);
     fs::create_dir_all(&root).map_err(|e| format!("Préparation du Jukebox : {e}"))?;
-    for tool in TOOLS.iter().take(if playback { 3 } else { 2 }) {
-        let destination = root.join(tool.name);
-        if valid_file(&destination, tool, stop) {
-            continue;
-        }
-        let temporary = root.join(format!("{}.{}.tmp", tool.name, uuid::Uuid::new_v4()));
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup {
+    let needed: Vec<&'static Tool> = TOOLS
+        .iter()
+        .take(if playback { 3 } else { 2 })
+        .filter(|tool| !valid_file(&root.join(tool.name), tool, stop))
+        .collect();
+    if stopped(stop) {
+        return Err("Préparation arrêtée.".into());
+    }
+    if !needed.is_empty() {
+        struct Clear;
+        impl Drop for Clear {
             fn drop(&mut self) {
-                let _ = fs::remove_file(&self.0);
+                set_progress(None);
             }
         }
-        let _cleanup = Cleanup(temporary.clone());
-        let mut target = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
+        let _clear = Clear;
+        let base = tools_url()?;
+        let http = reqwest::blocking::Client::builder()
+            .user_agent(concat!("la-taverne-native/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(1800))
+            .build()
             .map_err(|e| e.to_string())?;
-        let mut decoder = flate2::read::GzDecoder::new(tool.compressed);
-        let mut hash = Sha256::new();
-        let mut total = 0u64;
-        let mut bytes = [0u8; 65536];
-        loop {
-            if stopped(stop) {
-                return Err("Préparation arrêtée.".into());
+        let total: u64 = needed.iter().map(|t| t.size).sum();
+        let mut done = 0u64;
+        for tool in needed {
+            set_progress(Some((tool.name, done, total)));
+            let destination = root.join(tool.name);
+            let temporary = root.join(format!("{}.{}.tmp", tool.name, uuid::Uuid::new_v4()));
+            struct Cleanup(PathBuf);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    let _ = fs::remove_file(&self.0);
+                }
             }
-            let n = decoder
-                .read(&mut bytes)
-                .map_err(|_| "Les outils intégrés du Jukebox sont endommagés.")?;
-            if n == 0 {
-                break;
+            let _cleanup = Cleanup(temporary.clone());
+            let url = base
+                .join(&format!("{}.gz", tool.name))
+                .map_err(|e| e.to_string())?;
+            let response = http
+                .get(url)
+                .send()
+                .and_then(|r| r.error_for_status())
+                .map_err(|_| {
+                    "Téléchargement des outils du Jukebox impossible. Vérifiez la connexion et réessayez."
+                })?;
+            unpack(response, tool, &temporary, stop, done, total)?;
+            forget(&destination);
+            if destination.exists() {
+                fs::remove_file(&destination).map_err(|e| e.to_string())?;
             }
-            total += n as u64;
-            if total > tool.size {
-                return Err("Outil musical de taille incorrecte.".into());
+            fs::rename(&temporary, &destination).map_err(|e| e.to_string())?;
+            if let Ok(mut verified) = VERIFIED.lock() {
+                verified.push(destination);
             }
-            hash.update(&bytes[..n]);
-            target.write_all(&bytes[..n]).map_err(|e| e.to_string())?;
+            done += tool.size;
         }
-        if total != tool.size || format!("{:x}", hash.finalize()) != tool.sha256 {
-            return Err(
-                "L’empreinte d’un outil musical est incorrecte. Réinstallez La Taverne.".into(),
-            );
-        }
-        target.sync_all().map_err(|e| e.to_string())?;
-        drop(target);
-        if destination.exists() {
-            fs::remove_file(&destination).map_err(|e| e.to_string())?;
-        }
-        fs::rename(&temporary, &destination).map_err(|e| e.to_string())?;
     }
     for (name, text) in [
         (
@@ -502,6 +620,77 @@ async fn stream_pcm(
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    /// Real download of the three tools into an empty data folder:
+    /// `TAVERNE_NATIVE_DATA=<dossier vide> [TAVERNE_MUSIC_TOOLS_URL=<…>] cargo test --bin la-taverne-native -- --ignored real_tools_download --nocapture`
+    #[test]
+    #[ignore]
+    fn real_tools_download() {
+        assert!(std::env::var("TAVERNE_NATIVE_DATA").is_ok(), "TAVERNE_NATIVE_DATA : un dossier vide");
+        let started = Instant::now();
+        let watch = std::thread::spawn(move || {
+            let mut last = String::new();
+            while started.elapsed() < Duration::from_secs(1800) {
+                if let Some(p) = preparation() {
+                    if p != last && p.ends_with("0 %") {
+                        println!("{p}");
+                        last = p;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let stop = AtomicBool::new(false);
+        let root = tools(&stop, true).unwrap();
+        println!("Téléchargés et vérifiés en {:.1} s dans {}", started.elapsed().as_secs_f32(), root.display());
+        let again = Instant::now();
+        tools(&stop, true).unwrap();
+        println!("Second appel (rien à télécharger) : {:.3} s", again.elapsed().as_secs_f32());
+        assert!(again.elapsed() < Duration::from_secs(1));
+        drop(watch);
+    }
+
+    #[test]
+    fn jukebox_tools_come_from_the_update_folder_and_are_checked() {
+        // Default address: next to the update manifest, in the tools' own versioned folder.
+        if std::env::var("TAVERNE_MUSIC_TOOLS_URL").is_err() && option_env!("TAVERNE_NATIVE_UPDATE_URL").is_none() {
+            assert_eq!(
+                tools_url().unwrap().as_str(),
+                "https://taverne-native.esportdessacres.fr/updates/music-tools/2026.10.26-v1/"
+            );
+        }
+        // A downloaded tool is written only if its size and SHA-256 match the executable's.
+        use flate2::{write::GzEncoder, Compression};
+        static TOOL: Tool = Tool {
+            name: "essai.exe",
+            size: 5,
+            sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+        };
+        let gz = |bytes: &[u8]| {
+            let mut e = GzEncoder::new(Vec::new(), Compression::fast());
+            e.write_all(bytes).unwrap();
+            e.finish().unwrap()
+        };
+        let dir = std::env::temp_dir().join(format!("taverne-outils-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let stop = AtomicBool::new(false);
+        let good = dir.join("good.tmp");
+        unpack(&gz(b"hello")[..], &TOOL, &good, &stop, 0, 5).unwrap();
+        assert_eq!(fs::read(&good).unwrap(), b"hello");
+        assert!(valid_file(&good, &TOOL, &stop));
+        assert!(unpack(&gz(b"hellO")[..], &TOOL, &dir.join("bad.tmp"), &stop, 0, 5).is_err(), "wrong hash");
+        assert!(unpack(&gz(b"hello!")[..], &TOOL, &dir.join("long.tmp"), &stop, 0, 5).is_err(), "too long");
+        assert!(unpack(&b"pas du gzip"[..], &TOOL, &dir.join("junk.tmp"), &stop, 0, 5).is_err());
+        // Once checked in this session, a file of the right size is trusted without rehashing.
+        fs::write(&good, b"HELLO").unwrap();
+        assert!(valid_file(&good, &TOOL, &stop));
+        forget(&good);
+        assert!(!valid_file(&good, &TOOL, &stop), "forgotten: hashed again");
+        assert!(preparation().is_some_and(|p| p.contains("essai.exe")), "progress shown while unpacking");
+        set_progress(None);
+        assert_eq!(preparation(), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn queries_and_streams_cannot_select_an_arbitrary_command_or_host() {

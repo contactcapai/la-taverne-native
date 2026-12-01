@@ -6,8 +6,8 @@ jukebox partagé, fiches de personnages et atelier d'artisanat. Projet personnel
 d'exploration de Rust, sous licence [MIT](LICENSE). Non affilié à Blizzard
 Entertainment.
 
-**Compiler** : `./scripts/Fetch-MusicTools.ps1` (outils tiers du jukebox,
-empreintes vérifiées), puis `./Construire.ps1`. Les binaires publiés sont
+**Compiler** : `./Construire.ps1`. Les outils tiers du jukebox ne sont plus dans
+l’exécutable (0.8) : `./scripts/Fetch-MusicTools.ps1` les prépare pour le serveur de mises à jour. Les binaires publiés sont
 compilés par [GitHub Actions](.github/workflows/build-windows.yml) ; voir
 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
 
@@ -173,7 +173,7 @@ La voix est traitée sur le PC par RNNoise (port Rust nnnoiseless), détection d
 
 Le jukebox décode les fichiers WAV/MP3/OGG/FLAC, puis diffuse le son du PC lecteur. Les fichiers locaux et YouTube sont lus progressivement ; les titres longs restent proposés, y compris lorsque leurs métadonnées annoncent plusieurs heures. Le serveur limite chaque démarrage YouTube à une heure, comme l’ancien extracteur. Le plafond de 128 Mio ne concerne que l’option de fichier HTTPS direct chargée en mémoire ; il ne s’applique pas au flux YouTube ni au fichier local.
 
-Depuis la 0.2.8, la résolution et le décodage YouTube se font sur le PC lecteur : le client embarque `yt-dlp`, `ffmpeg` et `node` (compressés dans l’exécutable), les extrait au premier usage dans `%LOCALAPPDATA%\LaTaverneNative\music-tools\` et vérifie leur taille et leur empreinte SHA-256 avant de les lancer. Ces trois outils tiers ne sont pas signés par La Taverne. La disponibilité d’un titre dépend du fournisseur vidéo ; l’annulation et les erreurs interrompent le traitement et libèrent les processus.
+Depuis la 0.2.8, la résolution et le décodage YouTube se font sur le PC lecteur : le client utilise `yt-dlp`, `ffmpeg` et `node`. Depuis la 0.8, ils ne sont plus dans l’exécutable : le client les télécharge une seule fois, au premier usage du Jukebox, depuis le serveur de mises à jour (`updates/music-tools/<version>/`, déposés avec `scripts/Fetch-MusicTools.ps1`), les range dans `%LOCALAPPDATA%\LaTaverneNative\music-tools\` et vérifie leur taille et leur empreinte SHA-256, inscrites dans l’exécutable signé, avant de les lancer. Ces trois outils tiers ne sont pas signés par La Taverne. La disponibilité d’un titre dépend du fournisseur vidéo ; l’annulation et les erreurs interrompent le traitement et libèrent les processus.
 
 Les données de personnages proviennent de l’API Blizzard Forever via le serveur Rust ; les identifiants Blizzard restent sur ce serveur. Sans configuration Blizzard, le vocal et les fonctions locales continuent à fonctionner. Les objets peuvent afficher un aperçu natif au survol ou au focus clavier : le client lit le JSON public Wowhead Forever en français et transforme son texte HTML en lignes natives, sans charger de script ni de fenêtre web. En cas d’indisponibilité, les informations déjà connues et le lien Wowhead restent utilisables. Le lien ouvre le navigateur habituel.
 

@@ -28,6 +28,7 @@ Dernière mise à jour : 1er décembre 2026.
 |---|---|---|---|
 | Vocal, effets de voix par race, micro / raccourci | publié | groupe | — |
 | Jukebox partagé (YouTube) | publié | groupe | — |
+| Outils du jukebox hors de l'exe (téléchargés une fois, au premier usage) | **testé + outils déposés sur le serveur** (1/12) | groupe | exe 217 → 85 Mo ; voir « Allègement » ci-dessous |
 | Discussion + images | publié | groupe | — |
 | Calendrier du groupe, rappels, annonces Discord | publié | groupe | — |
 | Carnet d'aventures (fiches perso, sacs, équipement, quêtes Dungeon Journal) | publié | groupe | chacun ne voit que ses propres persos en détail |
@@ -51,6 +52,24 @@ Dernière mise à jour : 1er décembre 2026.
 | **Codex** : ForeverDB.net (meilleur équipement par spé et niveau, quêtes, métiers, butin) | demande d'accès envoyée (1/12) | groupe | clé côté serveur seulement, jamais dans l'appli ; crédit « Data from ForeverDB.net » visible partout où la donnée s'affiche |
 | Import du guide dans Polestar | testé hors jeu (`verifier-import-polestar.lua`) | — | jamais essayé en jeu |
 | Addon pack Polestar, addon pont temps réel | cadré | — | — |
+
+## Allègement du client
+
+### Outils du jukebox (1er décembre 2026)
+- yt-dlp, node et ffmpeg ne sont plus dans l'exe (136 Mo retirés : **217 → 85 Mo**, taille de chaque mise à jour).
+  L'exe garde leur taille et leur SHA-256 ; l'application les télécharge une seule fois, au premier usage du
+  jukebox (recherche : yt-dlp + node ; lecture : + ffmpeg), depuis
+  `https://taverne-native.esportdessacres.fr/updates/music-tools/2026.10.26-v1/<outil>.gz`, avec la progression
+  dans le jukebox. Une mise à jour qui garde les mêmes outils ne télécharge rien ; les PC qui ont déjà utilisé le
+  jukebox ont déjà les outils (même dossier). SHA-256 vérifié une fois par session, plus à chaque action.
+- `TAVERNE_MUSIC_TOOLS_URL` remplace l'adresse (essais). Changer d'outils = nouveau dossier de version
+  (`TOOLS_VERSION` dans `src/local_youtube.rs`) + `scripts/Fetch-MusicTools.ps1` + dépôt sur le serveur.
+- Tests : 214 de l'application ; essai réel `real_tools_download` (ignoré par défaut) depuis un serveur local
+  (11 s) puis depuis le serveur de production (13 s), dossier vide → 3 outils vérifiés, second appel 0,001 s.
+- Serveur (accord de Brice) : sauvegarde `backups/updates-nginx.avant-outils-20261201T084708Z.conf` ; 3 fichiers
+  `.gz` (143 Mo, empreintes vérifiées sur place) dans `updates/music-tools/2026.10.26-v1/` ; `location` dédiée
+  dans `config/updates-nginx.conf` (cache immuable), `nginx -t` OK ; seul `native-updates` recréé. Retour arrière :
+  remettre la sauvegarde et recréer `native-updates` (les anciens clients n'utilisent pas ce chemin).
 
 ## Prochain sprint
 
