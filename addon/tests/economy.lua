@@ -8,7 +8,7 @@ local linked=false
 C_TradeSkillUI={
     IsTradeSkillLinked=function()return linked end,
     GetFilteredRecipeIDs=function()return{10,11,12}end,
-    GetRecipeInfo=function(id)return{name='Recette '..id,learned=id~=12}end,
+    GetRecipeInfo=function(id)return{name='Recette '..id,learned=id~=12,relativeDifficulty=id==10 and 0 or nil,type=id==11 and 'easy' or nil}end,
     GetTradeSkillDisplayName=function()return 'Couture'end,
     GetRecipeSchematic=function(id)return{quantityMin=1,quantityMax=2,outputItemID=900,
         reagentSlotSchematics={{required=true,quantityRequired=3,reagents=id==10 and {{itemID=456}} or {{itemID=456},{itemID=457}}}}}end,
@@ -23,6 +23,7 @@ assert(#result.recipes==2,'unlearned recipes excluded')
 local byID={};for _,r in ipairs(result.recipes)do byID[r.id]=r end
 assert(byID[10].complete and #byID[10].reagents==1 and byID[10].outputMax==2)
 assert(not byID[11].complete,'alternative quality reagents must not be silently selected')
+assert(byID[10].difficulty=='optimal' and byID[11].difficulty=='easy','skill-up colour kept from either field')
 event(nil,'AUCTION_HOUSE_SHOW');event(nil,'AUCTION_HOUSE_BROWSE_RESULTS_UPDATED');event(nil,'AUCTION_HOUSE_CLOSED')
 result=LaTaverneAPI.Economy(function()return{}end,{})
 assert(#result.prices==1 and result.prices[1].copper==1250 and result.prices[1].market=='Royaume / Horde')

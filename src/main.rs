@@ -3,7 +3,9 @@ mod addon;
 mod addon_discovery;
 mod addon_install;
 mod adventures;
+mod alts;
 mod atelier_style;
+mod auctionator;
 mod audio;
 mod audio_quality;
 mod characters;
@@ -11,8 +13,10 @@ mod chat_images;
 mod credentials;
 mod dsp;
 mod file_picker;
+mod grimoire;
 mod group;
 mod group_sync;
+mod guides;
 mod hotkey;
 mod item_preview;
 mod local_youtube;
@@ -679,6 +683,10 @@ impl App {
     }
     fn tick(&mut self, ctx: &egui::Context) {
         self.addon_panel.poll();
+        // Grimoire: the Polestar guide goes to the clipboard as soon as it arrives, whatever the page.
+        if let Some(guide) = self.addon_panel.take_guide() {
+            ctx.copy_text(guide);
+        }
         if self.render_check.is_none() {
             let revision = self.addon_panel.snapshots_revision();
             self.craft_panel
@@ -692,6 +700,7 @@ impl App {
                 file_picker::PickerKind::AddonSave => self.addon_panel.add_path(path),
                 file_picker::PickerKind::WowFolder => self.addon_panel.connect_folder(path),
                 file_picker::PickerKind::InstallAddon => self.addon_panel.install_addon(path),
+                file_picker::PickerKind::ArchiveFolder => self.addon_panel.set_archive_folder(path),
                 file_picker::PickerKind::ChatImage => {
                     self.chat_images.file(ctx, path);
                 }
@@ -755,6 +764,7 @@ impl App {
             let panel = &self.addon_panel;
             self.group.tick(|| panel.group_choice());
             self.addon_panel.observe_group_mine(self.group.mine());
+            self.addon_panel.observe_group(&self.group.group, self.group.revision);
             self.craft_panel.group_artisans = self.group.artisans();
             // Who is already there, as long as the player has not joined.
             self.presence.tick(

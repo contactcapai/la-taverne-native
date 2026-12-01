@@ -33,6 +33,279 @@ pub struct Snapshot {
     /// Third-party addons whose data appears in this export (block name -> addon name).
     #[serde(default, deserialize_with = "lenient_sources")]
     pub sources: std::collections::BTreeMap<String, String>,
+    // Sections of the 0.6 addon. Each is read on its own: a malformed section (or entry) is
+    // dropped, never the whole export. Private: never shared with the room or the group.
+    /// Copper.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub money: Option<u64>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub xp: Option<Xp>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub position: Option<Position>,
+    #[serde(default, deserialize_with = "lenient_list", skip_serializing_if = "Vec::is_empty")]
+    pub bank: Vec<BankItem>,
+    #[serde(default, deserialize_with = "lenient_list", skip_serializing_if = "Vec::is_empty")]
+    pub reputations: Vec<Reputation>,
+    #[serde(default, deserialize_with = "lenient_list", skip_serializing_if = "Vec::is_empty")]
+    pub quest_log: Vec<LogQuest>,
+    /// How many quests the character has completed (the addon sends their ids).
+    #[serde(default, deserialize_with = "count_of", skip_serializing_if = "is_zero")]
+    pub quests_completed: usize,
+    /// How many spells the character knows.
+    #[serde(default, deserialize_with = "count_of", skip_serializing_if = "is_zero")]
+    pub spells: usize,
+    #[serde(default, deserialize_with = "lenient_list", skip_serializing_if = "Vec::is_empty")]
+    pub currencies: Vec<Currency>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub stats: std::collections::BTreeMap<String, f64>,
+    #[serde(default, deserialize_with = "lenient_list", skip_serializing_if = "Vec::is_empty")]
+    pub writs: Vec<Writ>,
+    // Addon 0.7: language-independent class and race (« PALADIN », « Scourge »), sex (2 male,
+    // 3 female), spec, talent trees (C_Traits on Forever), running instance lockouts.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "String::is_empty")]
+    pub class_file: String,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "String::is_empty")]
+    pub race_file: String,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub sex: Option<u8>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub spec: Option<Spec>,
+    #[serde(default, deserialize_with = "lenient_list", skip_serializing_if = "Vec::is_empty")]
+    pub talents: Vec<TalentTree>,
+    #[serde(default, deserialize_with = "lenient_list", skip_serializing_if = "Vec::is_empty")]
+    pub lockouts: Vec<Lockout>,
+    /// When each section was read (a section kept from an earlier capture keeps its date).
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub field_captured_at: std::collections::BTreeMap<String, i64>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Xp {
+    pub current: u64,
+    pub max: u64,
+    #[serde(default)]
+    pub rested: u64,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Position {
+    #[serde(default, rename = "uiMapID")]
+    pub ui_map_id: u32,
+    #[serde(default)]
+    pub zone: String,
+    #[serde(default)]
+    pub sub_zone: String,
+    #[serde(default)]
+    pub x: Option<f64>,
+    #[serde(default)]
+    pub y: Option<f64>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct BankItem {
+    pub id: u64,
+    pub name: String,
+    #[serde(default = "one")]
+    pub count: u32,
+    /// -1: the bank itself; then the bank bags.
+    #[serde(default)]
+    pub bag: i32,
+    #[serde(default)]
+    pub slot: u32,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reputation {
+    #[serde(default)]
+    pub id: i64,
+    pub name: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub standing: u32,
+    #[serde(default)]
+    pub standing_label: String,
+    #[serde(default)]
+    pub min: i64,
+    #[serde(default)]
+    pub max: i64,
+    #[serde(default)]
+    pub value: i64,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LogQuest {
+    #[serde(default)]
+    pub id: u64,
+    pub title: String,
+    #[serde(default)]
+    pub level: u32,
+    #[serde(default)]
+    pub zone: String,
+    #[serde(default)]
+    pub complete: bool,
+    #[serde(default)]
+    pub failed: bool,
+    #[serde(default, deserialize_with = "lenient_list")]
+    pub objectives: Vec<Objective>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Objective {
+    pub text: String,
+    #[serde(default)]
+    pub done: bool,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Currency {
+    #[serde(default)]
+    pub id: i64,
+    pub name: String,
+    #[serde(default)]
+    pub quantity: i64,
+    #[serde(default)]
+    pub max: Option<i64>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Writ {
+    pub id: u64,
+    pub name: String,
+    #[serde(default = "one")]
+    pub count: u32,
+    #[serde(default)]
+    pub in_quest_log: bool,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Spec {
+    /// Chosen primary tree (1-based), when the client has spec selection.
+    #[serde(default)]
+    pub index: Option<u32>,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Active spec group and how many the character has (2 = dual spec).
+    #[serde(default)]
+    pub group: Option<u32>,
+    #[serde(default)]
+    pub groups: Option<u32>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TalentTree {
+    #[serde(default)]
+    pub tab: u32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub points: u32,
+    #[serde(default, deserialize_with = "lenient_list")]
+    pub talents: Vec<Talent>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Talent {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub tier: u32,
+    #[serde(default)]
+    pub column: u32,
+    #[serde(default)]
+    pub rank: u32,
+    #[serde(default)]
+    pub max_rank: u32,
+    #[serde(default, rename = "spellID")]
+    pub spell_id: Option<u64>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Lockout {
+    pub name: String,
+    #[serde(default)]
+    pub id: i64,
+    /// Server time the lockout ends.
+    pub reset_at: i64,
+    #[serde(default)]
+    pub raid: bool,
+    #[serde(default)]
+    pub players: u32,
+    #[serde(default)]
+    pub difficulty: String,
+    #[serde(default)]
+    pub bosses: u32,
+    #[serde(default)]
+    pub killed: u32,
+    #[serde(default)]
+    pub extended: bool,
+}
+impl Snapshot {
+    /// The class's language-independent token: the addon's (0.7), else from the French or
+    /// English class name, masculine or feminine.
+    pub fn class_token(&self) -> String {
+        if !self.class_file.is_empty() {
+            return self.class_file.to_uppercase();
+        }
+        class_token(&self.class_name)
+    }
+    /// The spec's name: chosen primary tree, else the talent tree with the most points.
+    pub fn spec_name(&self) -> Option<String> {
+        if let Some(name) = self.spec.as_ref().and_then(|s| s.name.clone()).filter(|n| !n.is_empty()) {
+            return Some(name);
+        }
+        self.talents.iter().filter(|t| t.points > 0).max_by_key(|t| t.points).map(|t| t.name.clone())
+    }
+    /// Lockouts still running at `now` (server time), soonest end first.
+    pub fn running_lockouts(&self, now: i64) -> Vec<&Lockout> {
+        let mut running: Vec<&Lockout> = self.lockouts.iter().filter(|l| l.reset_at > now).collect();
+        running.sort_by_key(|l| l.reset_at);
+        running
+    }
+}
+/// « Paladin », « Guerrière », « Warlock » -> « PALADIN », « WARRIOR », « WARLOCK ».
+pub fn class_token(name: &str) -> String {
+    match name.trim().to_lowercase().as_str() {
+        "guerrier" | "guerrière" | "warrior" => "WARRIOR",
+        "paladin" => "PALADIN",
+        "chasseur" | "chasseresse" | "hunter" => "HUNTER",
+        "voleur" | "voleuse" | "rogue" => "ROGUE",
+        "prêtre" | "prêtresse" | "priest" => "PRIEST",
+        "chaman" | "chamane" | "shaman" => "SHAMAN",
+        "mage" => "MAGE",
+        "démoniste" | "warlock" => "WARLOCK",
+        "druide" | "druidesse" | "druid" => "DRUID",
+        other => return other.to_uppercase(),
+    }
+    .into()
+}
+fn one() -> u32 {
+    1
+}
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+/// A section read on its own: malformed (or of another shape) -> its default.
+fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+/// A list whose malformed entries are dropped one by one (an empty Lua table may be `{}`).
+fn lenient_list<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    deserializer: D,
+) -> Result<Vec<T>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Array(items) => {
+            items.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect()
+        }
+        _ => Vec::new(),
+    })
+}
+/// The addon sends a list (quest ids, spells); the application keeps its length. A number is
+/// accepted too: the cache written by the application stores the count.
+fn count_of<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Array(items) => items.len(),
+        serde_json::Value::Number(n) => n.as_u64().unwrap_or(0).min(1_000_000) as usize,
+        _ => 0,
+    })
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -298,6 +571,11 @@ pub struct ExportItem {
     pub count: u32,
     #[serde(default)]
     pub bag: u32,
+    /// Equipment only (addon 0.6): current and maximum durability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub durability: Option<u32>,
+    #[serde(default, rename = "durabilityMax", skip_serializing_if = "Option::is_none")]
+    pub durability_max: Option<u32>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -311,6 +589,77 @@ fn text_ok(s: &str, max: usize) -> bool {
     s.len() <= max && !s.chars().any(char::is_control)
 }
 impl Snapshot {
+    /// Bounds the 0.6 sections: entries with invalid text or values are dropped, lists are
+    /// capped. These sections never reject the export (`validate` keeps its own rules).
+    pub fn tidy(&mut self) {
+        let ok = |s: &str, max: usize| text_ok(s, max);
+        self.bank.retain(|i| i.id > 0 && i.id < 1_000_000_000 && i.count > 0 && !i.name.is_empty() && ok(&i.name, 300));
+        self.bank.truncate(400);
+        self.reputations.retain(|r| {
+            !r.name.is_empty() && ok(&r.name, 160) && ok(&r.category, 160) && ok(&r.standing_label, 80) && r.standing <= 10
+        });
+        self.reputations.truncate(300);
+        self.quest_log.retain(|q| !q.title.is_empty() && ok(&q.title, 240) && ok(&q.zone, 160) && q.level <= 999);
+        self.quest_log.truncate(40);
+        for q in &mut self.quest_log {
+            q.objectives.retain(|o| ok(&o.text, 320));
+            q.objectives.truncate(10);
+        }
+        self.currencies.retain(|c| !c.name.is_empty() && ok(&c.name, 160));
+        self.currencies.truncate(50);
+        self.writs.retain(|w| w.id > 0 && !w.name.is_empty() && ok(&w.name, 300));
+        self.writs.truncate(50);
+        self.stats.retain(|k, v| ok(k, 40) && v.is_finite());
+        if self.stats.len() > 30 {
+            self.stats.clear();
+        }
+        self.field_captured_at.retain(|k, v| ok(k, 40) && *v > 1_000_000_000);
+        if self.field_captured_at.len() > 40 {
+            self.field_captured_at.clear();
+        }
+        if let Some(p) = &mut self.position {
+            if !ok(&p.zone, 160) || !ok(&p.sub_zone, 160) {
+                self.position = None;
+            }
+        }
+        if self.xp.as_ref().is_some_and(|x| x.max == 0) {
+            self.xp = None;
+        }
+        if !self.class_file.chars().all(|c| c.is_ascii_alphabetic()) || self.class_file.len() > 20 {
+            self.class_file.clear();
+        }
+        if !self.race_file.chars().all(|c| c.is_ascii_alphanumeric()) || self.race_file.len() > 30 {
+            self.race_file.clear();
+        }
+        if !matches!(self.sex, Some(2) | Some(3)) {
+            self.sex = None;
+        }
+        if let Some(spec) = &mut self.spec {
+            if spec.name.as_ref().is_some_and(|n| !ok(n, 80)) {
+                spec.name = None;
+            }
+        }
+        self.talents.retain(|t| ok(&t.name, 80) && t.points <= 200);
+        self.talents.truncate(5);
+        for t in &mut self.talents {
+            t.talents.retain(|x| ok(&x.name, 80) && x.rank <= 10);
+            t.talents.truncate(60);
+        }
+        self.lockouts.retain(|l| !l.name.is_empty() && ok(&l.name, 160) && ok(&l.difficulty, 80) && l.reset_at > 1_000_000_000);
+        self.lockouts.truncate(40);
+        for item in &mut self.equipment {
+            if item.durability_max == Some(0) || item.durability > item.durability_max {
+                item.durability = None;
+                item.durability_max = None;
+            }
+        }
+    }
+    /// Date a section was read, when the addon gave one.
+    pub fn section_date(&self, section: &str) -> Option<String> {
+        let at = *self.field_captured_at.get(section)?;
+        chrono::DateTime::from_timestamp(at, 0)
+            .map(|d| d.with_timezone(&chrono::Local).format("%d/%m/%Y à %H:%M").to_string())
+    }
     pub fn validate(&self) -> Result<(), String> {
         if !self.economy.validate() {
             return Err("Relevé de l’atelier invalide ou trop volumineux.".into());
@@ -415,9 +764,8 @@ impl Snapshot {
     }
 }
 
-/// Only `LaTaverneExport = "..."` is accepted. Strict bounded Lua string decoder,
-/// supporting WoW's escaped quotes, decimal byte escapes and escaped newlines.
-pub fn parse_saved_variables(input: &[u8]) -> Result<Snapshot, String> {
+/// JSON text of `LaTaverneExport = "..."`, decoded without evaluating any Lua.
+fn export_json(input: &[u8]) -> Result<Vec<u8>, String> {
     if input.len() > MAX_FILE {
         return Err("Fichier trop volumineux (2 Mio maximum).".into());
     }
@@ -436,15 +784,27 @@ pub fn parse_saved_variables(input: &[u8]) -> Result<Snapshot, String> {
     if bytes.first() != Some(&b'"') {
         return Err("Chaîne de sauvegarde attendue.".into());
     }
+    let (out, end) = lua_string(bytes, 1)?;
+    let closed = end.is_some();
+    let i = end.unwrap_or(bytes.len());
+    if !closed || !strip_settings(&source[i..])?.trim().is_empty() {
+        return Err(
+            "Sauvegarde incomplète ou contenu inattendu. Aucun code Lua n'est exécuté.".into(),
+        );
+    }
+    Ok(out)
+}
+/// Decodes the body of a double-quoted Lua string as WoW writes it; `start` is the index just
+/// after the opening quote. Returns the bytes and the index after the closing quote (`None`
+/// when the string is not closed). Nothing is evaluated.
+pub fn lua_string(bytes: &[u8], start: usize) -> Result<(Vec<u8>, Option<usize>), String> {
     let mut out = Vec::new();
-    let mut i = 1;
-    let mut closed = false;
+    let mut i = start;
     while i < bytes.len() {
         let b = bytes[i];
         i += 1;
         if b == b'"' {
-            closed = true;
-            break;
+            return Ok((out, Some(i)));
         }
         if b == b'\n' || b == b'\r' {
             return Err("Chaîne Lua tronquée.".into());
@@ -486,15 +846,26 @@ pub fn parse_saved_variables(input: &[u8]) -> Result<Snapshot, String> {
             _ => return Err("Échappement Lua non reconnu.".into()),
         }
     }
-    if !closed || !strip_settings(&source[i..])?.trim().is_empty() {
-        return Err(
-            "Sauvegarde incomplète ou contenu inattendu. Aucun code Lua n'est exécuté.".into(),
-        );
-    }
-    let snapshot: Snapshot =
+    Ok((out, None))
+}
+/// Only `LaTaverneExport = "..."` is accepted. Strict bounded Lua string decoder,
+/// supporting WoW's escaped quotes, decimal byte escapes and escaped newlines.
+pub fn parse_saved_variables(input: &[u8]) -> Result<Snapshot, String> {
+    let out = export_json(input)?;
+    let mut snapshot: Snapshot =
         serde_json::from_slice(&out).map_err(|_| "Relevé JSON incomplet ou invalide")?;
+    snapshot.tidy();
     snapshot.validate()?;
     Ok(snapshot)
+}
+/// The checked snapshot plus the complete export as written by the addon, every section
+/// included (the application only models some of them).
+pub fn read_export(path: &Path) -> Result<(Snapshot, serde_json::Value), String> {
+    let bytes = read_file(path)?;
+    let snapshot = parse_saved_variables(&bytes)?;
+    let raw = serde_json::from_slice(&export_json(&bytes)?)
+        .map_err(|_| "Relevé JSON incomplet ou invalide")?;
+    Ok((snapshot, raw))
 }
 // WoW writes both saved variables into one file. Accept only our numeric angle
 // table, before or after the export; never evaluate or skip arbitrary Lua.
@@ -533,19 +904,93 @@ fn strip_settings(source: &str) -> Result<&str, String> {
     };
     Ok(rest.trim_start())
 }
-pub fn read_snapshot(path: &Path) -> Result<Snapshot, String> {
+fn read_file(path: &Path) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     File::open(path)
         .map_err(|e| format!("Sauvegarde inaccessible : {e}"))?
         .take((MAX_FILE + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    parse_saved_variables(&bytes)
+    Ok(bytes)
+}
+pub fn read_snapshot(path: &Path) -> Result<Snapshot, String> {
+    parse_saved_variables(&read_file(path)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A real save, read-only: `TAVERNE_EXPORT=<…/LaTaverne.lua> cargo test -- --ignored real_export --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_export() {
+        let path = std::env::var("TAVERNE_EXPORT").expect("TAVERNE_EXPORT");
+        match read_snapshot(Path::new(&path)) {
+            Ok(s) => {
+                println!("lu : {} niveau {}, {} métiers, {} recettes", s.name, s.level, s.professions.len(), s.economy.recipes.len());
+                println!("0.6 : or {:?}, xp {:?}, position {:?}", s.money, s.xp, s.position);
+                println!("  banque {}, réputations {}, journal {}, terminées {}, sorts {}, monnaies {:?}, commissions {}, stats {}",
+                    s.bank.len(), s.reputations.len(), s.quest_log.len(), s.quests_completed, s.spells,
+                    s.currencies.iter().map(|c| format!("{} {}", c.name, c.quantity)).collect::<Vec<_>>(), s.writs.len(), s.stats.len());
+                println!("  durabilité : {:?}", s.equipment.iter().map(|i| (i.durability, i.durability_max)).collect::<Vec<_>>());
+                println!("  dates : {:?}", s.field_captured_at.keys().collect::<Vec<_>>());
+                if let Some(r) = s.reputations.first() { println!("  ex. rép : {:?}", r); }
+                if let Some(q) = s.quest_log.first() { println!("  ex. quête : {:?}", q); }
+            }
+            Err(e) => panic!("refusé : {e}"),
+        }
+    }
+    #[test]
+    fn reads_the_0_6_sections_of_the_mocked_game() {
+        let s = parse_saved_variables(include_bytes!("../addon/tests/generated-snapshot.lua")).unwrap();
+        assert!(s.money.is_some(), "money");
+        assert!(s.xp.is_some(), "xp");
+        assert!(!s.reputations.is_empty(), "reputations");
+        assert!(!s.currencies.is_empty(), "currencies");
+        assert!(s.equipment.iter().any(|i| i.durability_max.is_some()), "durability");
+        assert!(!s.field_captured_at.is_empty(), "section dates");
+        // The cache written by the application reads back the same (counts kept as numbers).
+        let again: Snapshot = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(again, s);
+    }
+    #[test]
+    fn reads_the_0_7_class_spec_talents_and_lockouts() {
+        let s = parse_saved_variables(include_bytes!("../addon/tests/generated-snapshot.lua")).unwrap();
+        assert_eq!(s.class_token(), "WARLOCK");
+        let spec = s.spec.clone().expect("spec");
+        assert_eq!((spec.index, spec.groups), (Some(2), Some(2)));
+        assert_eq!(s.spec_name().as_deref(), Some("Protection"));
+        assert!(s.talents.iter().any(|t| t.points > 0), "talent points");
+        assert_eq!(s.lockouts.len(), 1);
+        let lock = &s.lockouts[0];
+        assert!(lock.raid && lock.players == 40 && lock.name.contains("Onyxia"));
+        assert_eq!(s.running_lockouts(lock.reset_at - 1).len(), 1);
+        assert!(s.running_lockouts(lock.reset_at).is_empty(), "a lockout past its reset is hidden");
+        // Without a chosen spec, the tree with the most points names it.
+        let mut no_choice = s.clone();
+        no_choice.spec = None;
+        assert_eq!(no_choice.spec_name(), no_choice.talents.iter().max_by_key(|t| t.points).map(|t| t.name.clone()));
+        assert_eq!(class_token("Guerrière"), "WARRIOR");
+    }
+    #[test]
+    fn a_malformed_0_6_section_never_rejects_the_export() {
+        let mut v: serde_json::Value = serde_json::from_slice(&export_json(include_bytes!("../addon/tests/generated-snapshot.lua")).unwrap()).unwrap();
+        v["money"] = serde_json::json!("beaucoup");
+        v["xp"] = serde_json::json!({"current": 5, "max": 0});
+        v["reputations"] = serde_json::json!([{"name": "Bonne", "standing": 5}, {"name": 3}, {"name": "Trop", "standing": 99}]);
+        v["questsCompleted"] = serde_json::json!([1, 2, 3]);
+        v["bank"] = serde_json::json!({});
+        v["questLog"] = serde_json::json!([{"title": "Q", "objectives": [{"text": "ok", "done": true}, {"x": 1}]}]);
+        let mut s: Snapshot = serde_json::from_value(v).unwrap();
+        s.tidy();
+        s.validate().unwrap();
+        assert_eq!(s.money, None);
+        assert_eq!(s.xp, None, "max 0 is not an experience bar");
+        assert_eq!(s.reputations.len(), 1);
+        assert_eq!(s.quests_completed, 3);
+        assert!(s.bank.is_empty());
+        assert_eq!(s.quest_log[0].objectives.len(), 1);
+    }
     #[test]
     fn reads_actual_lua_export_from_mocked_game() {
         let s =
@@ -614,7 +1059,7 @@ mod tests {
             "../addon/tests/generated-diag-snapshot.lua"
         ))
         .unwrap();
-        assert_eq!(s.addon_version, "0.5.3");
+        assert_eq!(s.addon_version, "0.7.0");
         assert!(s.sources.is_empty());
         let diag = s.diag.expect("diag");
         assert_eq!(diag.comm, "ok");

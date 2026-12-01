@@ -49,9 +49,6 @@ jobs:
             target
           key: cargo-${{ runner.os }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
 
-      - name: Outils du Jukebox (sources officielles, empreintes vérifiées)
-        run: ./scripts/Fetch-MusicTools.ps1
-
       - name: Variables de compilation
         run: |
           $key = (Get-Content -LiteralPath distribution-native/public-key.txt -Raw).Trim()

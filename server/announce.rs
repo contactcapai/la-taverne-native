@@ -67,15 +67,16 @@ pub fn cancelled(outing: &Outing) -> String {
 
 pub fn reminder(outing: &Outing) -> String {
     let names: Vec<String> = outing
-        .signups
-        .iter()
+        .confirmed()
+        .take(40)
         .map(|s| format!("{} ({})", plain(&s.character, 40), plain(&s.role, 12)))
         .collect();
     format!(
-        "⏰ **{} commence {}**\n{} / 5 inscrits{}",
+        "⏰ **{} commence {}**\n{} / {} inscrits{}",
         plain(&outing.dungeon, 100),
         format!("<t:{}:R>", outing.starts),
-        outing.signups.len(),
+        names.len(),
+        outing.size,
         if names.is_empty() {
             ".".to_string()
         } else {
@@ -182,7 +183,10 @@ mod tests {
                 guid: "Player-1".into(),
                 role: "Tank".into(),
                 level: 20,
+                status: "yes".into(),
             }],
+            size: 5,
+            caps: None,
         }
     }
 

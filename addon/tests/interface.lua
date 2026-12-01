@@ -77,4 +77,9 @@ fighting=false; LaTavernePanel.scripts.OnUpdate(nil, 1)
 assert(button.enabled==true)
 button.scripts.OnClick(); assert(apiReloaded)
 assert(UISpecialFrames[1]=='LaTavernePanel')
+-- /taverne releve opens our own panel to offer the reload (never a Blizzard popup).
+LaTavernePanel:Hide(); apiReloaded=false
+SlashCmdList.LATAVERNE('releve')
+assert(LaTavernePanel:IsShown() and not apiReloaded, 'releve shows the panel, the reload stays a click')
+assert(rawget(_G, 'StaticPopupDialogs') == nil)
 print('PASS: panel toggle, slash command, drag, settings migration, combat guard, explicit export.')

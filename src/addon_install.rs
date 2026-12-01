@@ -3,7 +3,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-const FILES: [(&str, &[u8]); 5] = [
+const FILES: [(&str, &[u8]); 6] = [
     (
         "LaTaverne.toc",
         include_bytes!("../addon/LaTaverne/LaTaverne.toc"),
@@ -11,6 +11,10 @@ const FILES: [(&str, &[u8]); 5] = [
     (
         "LaTaverne.lua",
         include_bytes!("../addon/LaTaverne/LaTaverne.lua"),
+    ),
+    (
+        "Sections.lua",
+        include_bytes!("../addon/LaTaverne/Sections.lua"),
     ),
     (
         "Interface.lua",

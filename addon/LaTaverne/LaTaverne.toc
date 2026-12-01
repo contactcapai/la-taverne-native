@@ -2,11 +2,12 @@
 ## Title: La Taverne
 ## Notes: Releves locaux pour le client natif La Taverne.
 ## Author: La Taverne
-## Version: 0.5.3
+## Version: 0.7.0
 ## OptionalDeps: ForeverDungeonJournal, Auctionator
 ## X-Credits: Lit, s'ils sont installes, ForeverDungeonJournal (quetes de donjon) et Auctionator (prix). Aucune de leurs donnees n'est incluse.
 ## SavedVariablesPerCharacter: LaTaverneExport, LaTaverneSettings
 LaTaverne.lua
+Sections.lua
 DungeonBridge.lua
 Economy.lua
 Interface.lua

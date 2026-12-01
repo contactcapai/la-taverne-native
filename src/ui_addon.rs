@@ -71,12 +71,19 @@ struct Saved {
     shared: Vec<PathBuf>,
     #[serde(default)]
     share_quests: bool,
+    /// Publish the outing preparation (dungeon quests, lockouts, durability) of the published
+    /// characters in the group memory (0.8). Off until ticked.
+    #[serde(default)]
+    share_prep: bool,
     #[serde(default)]
     main: Option<PathBuf>,
     #[serde(default)]
     wow_folder: Option<PathBuf>,
     sources: Vec<Source>,
     automatic: bool,
+    /// Personal archive (Grimoire): off until a folder is chosen.
+    #[serde(default)]
+    grimoire: crate::grimoire::Settings,
 }
 type Batch = Vec<(PathBuf, Result<Snapshot, String>)>;
 fn snapshot_cache(sources: &[Source]) -> Arc<[Snapshot]> {
@@ -92,20 +99,48 @@ fn snapshot_cache(sources: &[Source]) -> Arc<[Snapshot]> {
     }
     unique.into_values().cloned().collect::<Vec<_>>().into()
 }
-fn class_key(value: &str) -> String {
-    match value.to_lowercase().as_str() {
-        "guerrier" | "warrior" => "warrior",
-        "paladin" => "paladin",
-        "chasseur" | "hunter" => "hunter",
-        "voleur" | "rogue" => "rogue",
-        "prêtre" | "priest" => "priest",
-        "chaman" | "shaman" => "shaman",
-        "mage" => "mage",
-        "démoniste" | "warlock" => "warlock",
-        "druide" | "druid" => "druid",
-        _ => return value.to_lowercase(),
+/// Outing preparation of a character, as published when the player ticks it: dungeon quests
+/// taken or done, running lockouts, equipment durability. Never gold, bags or bank.
+pub fn prep_of(s: &Snapshot, now: i64) -> crate::group::Prep {
+    let (cur, max) = s
+        .equipment
+        .iter()
+        .filter_map(|i| i.durability.zip(i.durability_max))
+        .fold((0u64, 0u64), |(c, m), (n, x)| (c + n as u64, m + x as u64));
+    let (mut done, mut active) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+    for q in s.dungeons.iter().flat_map(|d| d.quests.iter()) {
+        if done.len() + active.len() >= crate::group::MAX_PREP_QUESTS {
+            break;
+        }
+        match q.status.as_str() {
+            "done" => {
+                done.insert(q.id);
+            }
+            "active" => {
+                active.insert(q.id);
+            }
+            _ => {}
+        }
     }
-    .into()
+    let lockouts = s
+        .running_lockouts(now)
+        .into_iter()
+        .take(crate::group::MAX_PREP_LOCKOUTS)
+        .map(|l| crate::group::PrepLockout {
+            name: l.name.chars().take(120).collect(),
+            reset_at: l.reset_at,
+            players: l.players.min(100),
+            bosses: l.bosses.min(100),
+            killed: l.killed.min(l.bosses.min(100)),
+        })
+        .collect();
+    crate::group::Prep {
+        captured_at: s.captured_at,
+        durability: (max > 0).then(|| (cur * 100 / max).min(100) as u8),
+        done: done.into_iter().collect(),
+        active: active.into_iter().collect(),
+        lockouts,
+    }
 }
 fn relevant_quest(s: &Snapshot, q: &addon::Quest) -> bool {
     // Active/completed quests are authoritative. Catalogue entries are only candidates.
@@ -114,7 +149,9 @@ fn relevant_quest(s: &Snapshot, q: &addon::Quest) -> bool {
     }
     (q.faction.is_empty() || q.faction == "Both" || q.faction == s.faction)
         && q.requires <= s.level
-        && (q.class_only.is_empty() || class_key(&q.class_only) == class_key(&s.class_name))
+        // The addon 0.7 class token first: a feminine French class name (« Guerrière ») is then no
+        // longer missed.
+        && (q.class_only.is_empty() || addon::class_token(&q.class_only) == s.class_token())
 }
 pub struct AddonPanel {
     cached_snapshots: Arc<[Snapshot]>,
@@ -139,6 +176,7 @@ pub struct AddonPanel {
     selected: Option<PathBuf>,
     search: String,
     pub status: String,
+    grimoire: crate::grimoire::State,
 }
 impl Default for AddonPanel {
     fn default() -> Self {
@@ -203,6 +241,7 @@ impl Default for AddonPanel {
             selected,
             search: String::new(),
             status,
+            grimoire: Default::default(),
         }
     }
 }
@@ -240,6 +279,7 @@ impl AddonPanel {
             faction: "Horde".into(),
             captured_at: at,
             main: false,
+            prep: None,
             professions: vec![
                 Profession {
                     name: "Travail du cuir".into(),
@@ -328,6 +368,7 @@ impl AddonPanel {
                 faction: fit(&s.faction, 40),
                 captured_at: s.captured_at,
                 main: self.saved.main.as_ref() == Some(&source.path),
+                prep: self.saved.share_prep.then(|| prep_of(s, now)),
                 professions: s
                     .professions
                     .iter()
@@ -758,6 +799,27 @@ impl AddonPanel {
         if self.queued_refresh {
             self.refresh();
         }
+        self.grimoire.poll_guide();
+        if self.saved.grimoire.enabled || self.grimoire.busy() {
+            let paths: Vec<PathBuf> = self.saved.sources.iter().map(|s| s.path.clone()).collect();
+            self.grimoire
+                .poll(&self.saved.grimoire, &paths, self.saved.wow_folder.as_deref());
+        }
+    }
+    /// The Polestar guide just received, to put on the clipboard (once).
+    pub fn take_guide(&mut self) -> Option<String> {
+        self.grimoire.take_guide()
+    }
+    pub fn set_archive_folder(&mut self, folder: PathBuf) {
+        self.saved.grimoire.enabled = true;
+        self.saved.grimoire.folder = Some(folder);
+        self.grimoire.reset();
+        self.save();
+    }
+    fn set_archive_enabled(&mut self, enabled: bool) {
+        self.saved.grimoire.enabled = enabled && self.saved.grimoire.folder.is_some();
+        self.grimoire.reset();
+        self.save();
     }
 }
 
@@ -842,7 +904,9 @@ mod tests {
     #[test]
     fn common_quest_candidates_respect_character_restrictions() {
         let mut s = sample();
-        s.class_name = "Druide".into();
+        // Without the addon 0.7 token, a feminine class name is still recognised.
+        s.class_file.clear();
+        s.class_name = "Druidesse".into();
         s.faction = "Horde".into();
         let mut q = addon::Quest {
             id: 1,
@@ -934,6 +998,7 @@ mod tests {
             saved: Saved {
                 shared: Vec::new(),
                 share_quests: false,
+                share_prep: false,
                 main: None,
                 wow_folder: None,
                 sources: vec![Source {
@@ -944,6 +1009,7 @@ mod tests {
                 published: vec![],
                 withdrawn: vec![],
                 automatic: false,
+                grimoire: Default::default(),
             },
             worker: None,
             queued_refresh: false,
@@ -951,6 +1017,7 @@ mod tests {
             selected: Some(path),
             search: String::new(),
             status: String::new(),
+            grimoire: Default::default(),
         };
         let ctx = egui::Context::default();
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
@@ -990,6 +1057,8 @@ mod tests {
             slot: 1,
             count: 3,
             bag: 0,
+            durability: None,
+            durability_max: None,
         }];
         snapshot.equipment = vec![addon::ExportItem {
             id: 4343,
@@ -997,6 +1066,8 @@ mod tests {
             slot: 16,
             count: 1,
             bag: 0,
+            durability: None,
+            durability_max: None,
         }];
         let mut panel = AddonPanel {
             cached_snapshots: Arc::default(),
@@ -1014,6 +1085,7 @@ mod tests {
             saved: Saved {
                 shared: vec![path.clone()],
                 share_quests: true,
+                share_prep: false,
                 main: Some(path.clone()),
                 wow_folder: None,
                 sources: vec![
@@ -1032,6 +1104,7 @@ mod tests {
                 published: vec![],
                 withdrawn: vec![],
                 automatic: false,
+                grimoire: Default::default(),
             },
             worker: None,
             queued_refresh: false,
@@ -1039,6 +1112,7 @@ mod tests {
             selected: None,
             search: String::new(),
             status: String::new(),
+            grimoire: Default::default(),
         };
         // Sharing in the voice room is a separate consent: nothing is published by default.
         assert!(panel.group_characters().is_empty());
@@ -1085,6 +1159,7 @@ mod tests {
             saved: Saved {
                 shared: Vec::new(),
                 share_quests: false,
+                share_prep: false,
                 main: None,
                 wow_folder: None,
                 sources: vec![Source {
@@ -1098,6 +1173,7 @@ mod tests {
                 published: vec![],
                 withdrawn: vec![],
                 automatic: false,
+                grimoire: Default::default(),
             },
             worker: Some(rx),
             queued_refresh: true,
@@ -1105,6 +1181,7 @@ mod tests {
             selected: None,
             search: String::new(),
             status: String::new(),
+            grimoire: Default::default(),
         };
         panel.poll();
         assert!(panel.queued_refresh);

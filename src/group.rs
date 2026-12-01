@@ -1,7 +1,9 @@
 //! Shared memory of the group. Same rules in the client and in the API.
 //!
 //! Each member publishes a projection of the characters they chose: identity, professions and
-//! learned recipes. No bags, no paths, no account names. A member only ever writes their own
+//! learned recipes; and, when they tick it (0.8), their outing preparation: dungeon quests
+//! taken or done, running lockouts, equipment durability. No bags, no gold, no paths, no
+//! account names. A member only ever writes their own
 //! entry, so there is nothing to merge between members.
 use serde::{Deserialize, Serialize};
 use std::{io::Read, path::Path};
@@ -16,6 +18,9 @@ pub const MAX_BYTES: usize = 16_000_000;
 pub const EXPIRY: i64 = 90 * 86400;
 /// Shortest time between two publications by the same member, in seconds.
 pub const PUBLISH_GAP: i64 = 60;
+/// Dungeon quests a preparation may list (taken or done), and lockouts.
+pub const MAX_PREP_QUESTS: usize = 800;
+pub const MAX_PREP_LOCKOUTS: usize = 20;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -46,6 +51,44 @@ pub struct Character {
     pub main: bool,
     pub professions: Vec<Profession>,
     pub recipes: Vec<Recipe>,
+    /// Outing preparation, only when the member shares it (0.8). Older clients ignore it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prep: Option<Prep>,
+}
+/// What an organizer needs to know before an outing.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prep {
+    pub captured_at: i64,
+    /// Equipment durability, percent.
+    pub durability: Option<u8>,
+    /// Dungeon quests completed, and in the quest log (ids). A quest of the dungeon in neither
+    /// list is still to take. Plain lists: the API reads them through `serde_json::Value`,
+    /// which does not turn object keys back into numbers.
+    pub done: Vec<u64>,
+    pub active: Vec<u64>,
+    pub lockouts: Vec<PrepLockout>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrepLockout {
+    pub name: String,
+    pub reset_at: i64,
+    pub players: u32,
+    pub bosses: u32,
+    pub killed: u32,
+}
+impl Prep {
+    pub fn valid(&self, now: i64) -> bool {
+        (1_000_000_000..=now + 300).contains(&self.captured_at)
+            && self.durability.is_none_or(|d| d <= 100)
+            && self.done.len() + self.active.len() <= MAX_PREP_QUESTS
+            && self.done.iter().chain(&self.active).all(|q| id(*q))
+            && self.lockouts.len() <= MAX_PREP_LOCKOUTS
+            && self.lockouts.iter().all(|l| {
+                text(&l.name, 120) && l.reset_at > 1_000_000_000 && l.players <= 100 && l.bosses <= 100 && (l.bosses == 0 || l.killed <= l.bosses)
+            })
+    }
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -107,6 +150,7 @@ impl Character {
                 .professions
                 .iter()
                 .all(|p| text(&p.name, 64) && p.rank <= p.max_rank && p.max_rank <= 10_000)
+            && self.prep.as_ref().is_none_or(|p| p.valid(now))
             && self.recipes.len() <= MAX_RECIPES
             && self.recipes.iter().all(|r| {
                 id(r.id)
@@ -294,6 +338,7 @@ mod tests {
             faction: "Horde".into(),
             captured_at: NOW - 600,
             main: true,
+            prep: None,
             professions: vec![Profession {
                 name: "Joaillerie".into(),
                 rank: 120,
@@ -314,6 +359,44 @@ mod tests {
         Action::Publish { characters }
     }
 
+    #[test]
+    fn preparation_is_bounded_and_ignored_by_older_clients() {
+        let mut c = character("Forever:Player-1", 2);
+        let mut prep = Prep { captured_at: NOW - 60, durability: Some(56), ..Default::default() };
+        prep.done.push(101);
+        prep.active.push(102);
+        prep.lockouts.push(PrepLockout { name: "Repaire d’Onyxia".into(), reset_at: NOW + 3600, players: 40, bosses: 1, killed: 1 });
+        c.prep = Some(prep.clone());
+        assert!(c.valid(NOW));
+        let mut bad = prep.clone();
+        bad.done.push(0);
+        c.prep = Some(bad);
+        assert!(!c.valid(NOW), "quest ids only");
+        // The API reads the action through serde_json::Value: the block must survive that path.
+        let action = serde_json::to_value(Action::Publish { characters: vec![Character { prep: Some(prep.clone()), ..c.clone() }] }).unwrap();
+        let Action::Publish { characters } = serde_json::from_value::<Action>(action).unwrap() else { panic!() };
+        assert_eq!(characters[0].prep.as_ref(), Some(&prep));
+        let mut bad = prep.clone();
+        bad.durability = Some(101);
+        c.prep = Some(bad);
+        assert!(!c.valid(NOW));
+        let mut bad = prep.clone();
+        bad.lockouts[0].killed = 2;
+        c.prep = Some(bad);
+        assert!(!c.valid(NOW), "more bosses killed than the instance has");
+        c.prep = Some(prep);
+        // An older client reads the entry without the block and keeps the rest.
+        #[derive(serde::Deserialize)]
+        struct Old {
+            key: String,
+            recipes: Vec<Recipe>,
+        }
+        let old: Old = serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
+        assert_eq!((old.key.as_str(), old.recipes.len()), ("Forever:Player-1", 2));
+        // Without a preparation, the JSON has no « prep » at all.
+        c.prep = None;
+        assert!(!serde_json::to_string(&c).unwrap().contains("prep"));
+    }
     #[test]
     fn a_member_publishes_replaces_and_forgets_only_their_own_entry() {
         let mut g = Group::default();

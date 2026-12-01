@@ -13,6 +13,7 @@ pub enum PickerKind {
     Avatar,
     MusicFolder,
     MusicFile,
+    ArchiveFolder,
 }
 struct Pending {
     kind: PickerKind,
@@ -101,6 +102,9 @@ fn choose(kind: PickerKind) -> Option<PathBuf> {
             .pick_file(),
         PickerKind::MusicFolder => rfd::FileDialog::new()
             .set_title("Choisir ma bibliothèque musicale")
+            .pick_folder(),
+        PickerKind::ArchiveFolder => rfd::FileDialog::new()
+            .set_title("Grimoire : choisir le dossier d'archive des relevés")
             .pick_folder(),
         PickerKind::MusicFile => rfd::FileDialog::new()
             .set_title("Choisir un fichier musical")
