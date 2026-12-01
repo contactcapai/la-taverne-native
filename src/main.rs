@@ -15,6 +15,7 @@ mod file_picker;
 mod grimoire;
 mod group;
 mod group_sync;
+mod guides;
 mod hotkey;
 mod item_preview;
 mod local_youtube;

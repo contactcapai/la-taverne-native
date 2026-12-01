@@ -386,6 +386,8 @@ pub struct State {
     pub last_sent: String,
     guide: Option<mpsc::Receiver<Result<(String, u64), String>>>,
     guide_ready: Option<String>,
+    /// Bumped each time a guide is saved on this PC (the Guides tab reloads its list).
+    pub guides_revision: u64,
     /// The character the guide in progress is for (shown in its message).
     guide_for: String,
     pub guide_status: String,
@@ -401,6 +403,30 @@ impl State {
     /// A key file and a server: the Grimoire can be reached.
     pub fn reachable(&self) -> bool {
         self.remote().is_some()
+    }
+    /// Why the Grimoire cannot be reached, in words (None when it can).
+    pub fn unreachable_reason(&self) -> Option<String> {
+        if key().is_none() {
+            let file = crate::model::data_dir().join("grimoire.key");
+            if let Ok(value) = std::env::var("TAVERNE_GRIMOIRE_KEY") {
+                return Some(format!(
+                    "la variable TAVERNE_GRIMOIRE_KEY remplace le fichier mais n'est pas une clé ({} caractères)",
+                    value.trim().len()
+                ));
+            }
+            return Some(match std::fs::read(&file) {
+                Err(e) => format!("clé du Grimoire illisible ({}) : {e}", file.display()),
+                Ok(bytes) => match String::from_utf8(bytes) {
+                    Err(_) => format!("clé du Grimoire mal encodée ({})", file.display()),
+                    Ok(text) => format!(
+                        "clé du Grimoire de longueur inattendue : {} caractères ({})",
+                        text.trim().len(),
+                        file.display()
+                    ),
+                },
+            });
+        }
+        self.api.is_empty().then(|| "adresse du serveur du groupe pas encore connue".to_string())
     }
     /// « Envoyer maintenant »: every archived state and price file at the next run.
     pub fn send_everything(&mut self) {
@@ -422,10 +448,15 @@ impl State {
         }
         self.guide_for = name.to_string();
         let path = format!("/v1/grimoire/polestar/{guid}?type=gear&spec={spec}");
+        let (guid, name) = (guid.to_string(), name.to_string());
         let (tx, rx) = mpsc::sync_channel(1);
         let spawned = std::thread::Builder::new().name("taverne-grimoire-guide".into()).spawn(move || {
             let result = remote.get(&path).and_then(|answer| {
                 let import = answer["import"].as_str().ok_or("Réponse sans guide.")?.to_string();
+                // Kept on this PC (Guides tab), then copied: a lost clipboard loses nothing.
+                let saved = crate::guides::SavedGuide::from_answer(&guid, &name, &answer["guide"], import.clone(),
+                    chrono::Utc::now().timestamp());
+                crate::guides::save(&crate::model::data_dir(), &saved)?;
                 Ok((import, answer["steps"].as_u64().unwrap_or(0)))
             });
             let _ = tx.send(result);
@@ -444,8 +475,9 @@ impl State {
         match rx.try_recv() {
             Ok(Ok((import, steps))) => {
                 self.guide = None;
-                self.guide_status = format!("Guide de {} ({steps} étapes) copié. En jeu : /polestar import, coller (Ctrl+V), Importer.", self.guide_for);
+                self.guide_status = format!("Guide de {} ({steps} étapes) enregistré et copié. En jeu : /polestar import, coller (Ctrl+V), Importer.", self.guide_for);
                 self.guide_ready = Some(import);
+                self.guides_revision += 1;
             }
             Ok(Err(e)) => {
                 self.guide = None;

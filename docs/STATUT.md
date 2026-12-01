@@ -46,7 +46,8 @@ Dernière mise à jour : 1er décembre 2026.
 | Base Grimoire sur le serveur (SQLite) | déployé | **moi seul** | une seule clé (`TAVERNE_GRIMOIRE_KEY`) = un seul joueur |
 | Référentiel GearQuest | déployé | **paladin seul** | ingéré avec `--classes PALADIN` (toutes classes : 213 Mo) ; licence GearQuest inconnue → pas redistribuable |
 | Guide Polestar « équipement » | déployé + bouton client | **paladin prot seul** | spécialisation `protection` écrite en dur dans le client |
-| Guide : **où il va** | — | — | **copié dans le presse-papiers, puis perdu** : ni affiché, ni enregistré, ni historique |
+| **Fiche personnage complète** : or, monnaies (Faveur), position, xp et repos, durabilité, caractéristiques ; onglets Banque, Réputations, Quêtes (journal, terminées, commissions) | **vu et validé par Brice** (1/12) | groupe | à voir dans l'application lancée ; rien de ces sections n'est partagé (salon ni groupe) |
+| **Onglet Guides** : chaque guide généré est gardé sur le PC (20 derniers par perso, `%LOCALAPPDATA%\LaTaverneNative\guides\<guid>\`), étapes lisibles, « Copier pour Polestar » | **vu et validé par Brice** (1/12) | groupe | génération encore paladin prot seul (serveur) ; la clé Grimoire doit être posée par Brice lui-même (un fichier posé par Claude dans %LOCALAPPDATA% est invisible pour son appli) |
 | Guides réputation / métier / programme du jour | cadré | — | seul `type=gear` existe |
 | **Codex** : objets et factions du client Forever (wago.tools), `grimoire codex` | **déployé** (`native-20261201-r1`, 1/12) | groupe | 19 403 objets EN/FR, faction et classes autorisées ; stats des objets : viendront de ForeverDB.net. Voir [CODEX.md](CODEX.md) |
 | **Codex** : ForeverDB.net (meilleur équipement par spé et niveau, quêtes, métiers, butin) | demande d'accès envoyée (1/12) | groupe | clé côté serveur seulement, jamais dans l'appli ; crédit « Data from ForeverDB.net » visible partout où la donnée s'affiche |

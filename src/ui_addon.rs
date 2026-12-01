@@ -1018,6 +1018,8 @@ mod tests {
             slot: 1,
             count: 3,
             bag: 0,
+            durability: None,
+            durability_max: None,
         }];
         snapshot.equipment = vec![addon::ExportItem {
             id: 4343,
@@ -1025,6 +1027,8 @@ mod tests {
             slot: 16,
             count: 1,
             bag: 0,
+            durability: None,
+            durability_max: None,
         }];
         let mut panel = AddonPanel {
             cached_snapshots: Arc::default(),
