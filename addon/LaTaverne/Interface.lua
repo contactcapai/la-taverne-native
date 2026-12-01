@@ -27,6 +27,10 @@ function api.Toggle()
     if not panel then return end
     if panel:IsShown() then panel:Hide() else updateStatus(); panel:Show() end
 end
+function api.ShowPanel()
+    if not panel then return end
+    updateStatus(); panel:Show()
+end
 local function position()
     local angle = math.rad(LaTaverneSettings.angle)
     local x, y = math.cos(angle), math.sin(angle)

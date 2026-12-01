@@ -103,6 +103,17 @@ function character.logout()
     GetMoney = function() return 120000 end -- Still answers: the fresh value must win.
 end
 character.on()
+-- Blizzard's globals are never written by the addon: a written global is tainted, and the game then
+-- blocks Blizzard's own protected actions in the addon's name. Every global the addon's files create
+-- during the whole test must be its own.
+local ownGlobals = {LaTaverneAPI = true, LaTaverneExport = true, LaTaverneSettings = true, SLASH_LATAVERNE1 = true}
+setmetatable(_G, {__newindex = function(t, key, value)
+    local source = debug.getinfo(2, 'S').source
+    if source:find('addon/LaTaverne/', 1, true) then
+        assert(ownGlobals[key] or tostring(key):match('^LaTaverne'), 'the addon writes a global that is not its own: ' .. tostring(key))
+    end
+    rawset(t, key, value)
+end})
 local function loadAddon()
     assert(loadfile('addon/LaTaverne/LaTaverne.lua'))()
     assert(loadfile('addon/LaTaverne/Sections.lua'))()
@@ -114,7 +125,7 @@ assert(LaTaverneExport:find('Métier 5', 1, true), 'nil profession slots must no
 assert(LaTaverneExport:find('"count":7', 1, true))
 assert(reloads == 0)
 assert(LaTaverneExport:find('"warnings":[]', 1, true), 'empty lists must stay JSON arrays')
-assert(LaTaverneExport:find('"addonVersion":"0.6.0"', 1, true))
+assert(LaTaverneExport:find('"addonVersion":"0.6.1"', 1, true))
 assert(LaTaverneExport:find('Durotar Supply and Logistics', 1, true) and LaTaverneExport:find('Faveur marchande', 1, true))
 local valid = LaTaverneExport
 combat = true
@@ -282,7 +293,8 @@ assert(not LaTaverneExport:find('dernier relevé conservé', 1, true), 'no warni
 -- /taverne releve: reads everything, prints a summary, offers the reload without forcing it.
 local chat, popups = {}, {}
 DEFAULT_CHAT_FRAME = {AddMessage = function(_, text) chat[#chat + 1] = text end}
-StaticPopup_Show = function(name) popups[#popups + 1] = name end
+StaticPopup_Show = function() error('Blizzard popups are never used: they would be tainted') end
+LaTaverneAPI.ShowPanel = function() popups[#popups + 1] = 'panel' end
 -- A collapsed reputation category hides a faction: it is not expanded, its last value is kept.
 now = now + 60; factionsCollapsed = true; character.on()
 local before = reloads
@@ -295,9 +307,11 @@ local summary = table.concat(chat, '\n')
 assert(summary:find('17 objets portés, 46 en sacs, 23 en banque, 5 métiers, 3 recettes, 3 prix, 2 réputations, '
     .. '3 quêtes terminées, 1 quêtes en cours, 2 sorts, 1 monnaies, 1 commissions, 12 po 34 pa 56 pc', 1, true), summary)
 assert(summary:find('réputations repliées', 1, true), 'warnings are shown with the summary')
-assert(popups[1] == 'LATAVERNE_RELOAD' and reloads == before, 'reload offered, not forced')
-StaticPopupDialogs.LATAVERNE_RELOAD.OnAccept(); assert(reloads == before + 1)
+assert(popups[1] == 'panel' and reloads == before, 'reload offered in our own panel, not forced')
+assert(summary:find('Actualiser pour La Taverne', 1, true), 'the summary says how to write the file')
+assert(rawget(_G, 'StaticPopupDialogs') == nil, 'Blizzard popup table left untouched')
 SlashCmdList.LATAVERNE('releve'); assert(#popups == 2)
+LaTaverneAPI.ShowPanel = nil
 factionsCollapsed = false; character.on()
 -- JSON cannot hold NaN: a broken value is dropped, the export stays readable.
 GetDodgeChance = function() return 0 / 0 end
@@ -315,7 +329,34 @@ SlashCmdList.LATAVERNE('releve')
 assert(LaTaverneExport:find('API absentes sur ce client : argent, talents, monnaies.', 1, true))
 assert(LaTaverneAPI.snapshot.money == 123456, 'missing API keeps the last value')
 GetMoney, GetNumTalentTabs, C_CurrencyInfo = saved[1], saved[2], saved[3]
-DEFAULT_CHAT_FRAME = {AddMessage = function() end}; StaticPopup_Show = nil
+-- WoW Forever: no GetFactionInfo nor spell tabs, the modern C_Reputation and C_SpellBook tables.
+local classic = {GetNumFactions, GetFactionInfo, GetNumSpellTabs, GetSpellTabInfo, GetSpellBookItemInfo}
+GetNumFactions, GetFactionInfo, GetNumSpellTabs, GetSpellTabInfo, GetSpellBookItemInfo = nil, nil, nil, nil, nil
+Enum = {SpellBookSpellBank = {Player = 0}, SpellBookItemType = {Spell = 1, FutureSpell = 2}}
+local rows = {
+    {name = 'Horde', isHeader = true, isHeaderWithRep = false, isCollapsed = false},
+    {name = 'Orgrimmar', factionID = 76, reaction = 6, currentReactionThreshold = 9000, nextReactionThreshold = 21000, currentStanding = 12000},
+    {name = 'Forever', isHeader = true, isHeaderWithRep = true, factionID = 2600, reaction = 4, currentReactionThreshold = 0,
+        nextReactionThreshold = 3000, currentStanding = 10},
+    {name = 'Durotar Supply and Logistics', factionID = 2587, reaction = 5, currentReactionThreshold = 3000,
+        nextReactionThreshold = 9000, currentStanding = 4200},
+}
+C_Reputation = {GetNumFactions = function() return #rows end, GetFactionDataByIndex = function(i) return rows[i] end}
+C_SpellBook = {GetNumSpellBookSkillLines = function() return 1 end,
+    GetSpellBookSkillLineInfo = function() return {name = 'Général', itemIndexOffset = 0, numSpellBookItems = 3} end,
+    GetSpellBookItemInfo = function(i) return {itemType = i == 3 and 2 or 1, spellID = 200 + i, name = 'Sort '..i, subName = 'Rang '..i} end}
+now = now + 60
+SlashCmdList.LATAVERNE('releve')
+s = LaTaverneAPI.snapshot
+reps = byID(s.reputations)
+assert(reps[2587].standing == 5 and reps[2587].value == 4200 and reps[2587].max == 9000 and reps[2587].category == 'Forever',
+    'DSL read through C_Reputation, under its own header')
+assert(reps[2600] and reps[2600].category == 'Forever' and reps[76].category == 'Horde', 'a header with its own reputation names its category')
+assert(#s.spells == 2 and s.spells[1].id == 201 and s.spells[2].rank == 'Rang 2', 'spells read through C_SpellBook, future ones left out')
+assert(not LaTaverneExport:find('réputations, ', 1, true) and not LaTaverneExport:find('sorts.', 1, true), 'no missing API reported for them')
+GetNumFactions, GetFactionInfo, GetNumSpellTabs, GetSpellTabInfo, GetSpellBookItemInfo = classic[1], classic[2], classic[3], classic[4], classic[5]
+C_Reputation, C_SpellBook, Enum = nil, nil, nil
+DEFAULT_CHAT_FRAME = {AddMessage = function() end}
 print(('Export size with every section: %d bytes.'):format(#LaTaverneExport))
 
 -- An export from another character is never merged.

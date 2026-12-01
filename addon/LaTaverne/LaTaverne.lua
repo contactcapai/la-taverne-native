@@ -244,7 +244,7 @@ local function capture()
     if not name or not guid then return false end
     local _, _, _, interface = GetBuildInfo()
     local s = {
-        schemaVersion = 1, addonVersion = "0.6.0", capturedAt = GetServerTime(),
+        schemaVersion = 1, addonVersion = "0.6.1", capturedAt = GetServerTime(),
         interface = interface, guid = guid, name = name, realm = realm or GetRealmName(),
         level = UnitLevel("player"), race = UnitRace("player"),
         className = UnitClass("player"), faction = UnitFactionGroup("player") or "",
@@ -433,6 +433,11 @@ local DIAG_APIS = {
     "C_QuestLog.GetInfo", "C_Item.GetItemInfo", "GetItemInfo", "GetProfessions", "GetMoney",
     "GetInventoryItemDurability", "GetSavedInstanceInfo", "UnitXP", "C_Map.GetBestMapForUnit",
     "C_ChatInfo.SendAddonMessage", "C_ChatInfo.RegisterAddonMessagePrefix", "C_AddOns.IsAddOnLoaded",
+    -- 0.6 sections: which reputation, spellbook, talent and skill APIs this client has.
+    "C_Reputation.GetNumFactions", "C_Reputation.GetFactionDataByIndex", "GetNumFactions", "GetFactionInfo",
+    "C_SpellBook.GetNumSpellBookSkillLines", "C_SpellBook.GetSpellBookItemInfo", "GetNumSpellTabs",
+    "GetNumTalentTabs", "GetTalentInfo", "C_SpecializationInfo.GetTalentInfo", "C_ClassTalents.GetActiveConfigID",
+    "C_Traits.GetConfigInfo", "GetNumSkillLines", "GetSkillLineInfo", "C_CurrencyInfo.GetCurrencyListInfo",
 }
 local function exists(path)
     local value = _G
@@ -535,14 +540,9 @@ function LaTaverneAPI.Summary(s)
     return table.concat(parts, ", ")
 end
 -- /taverne releve: everything is read and summarised; writing to disk needs a reload,
--- which is only offered, never forced.
-StaticPopupDialogs = StaticPopupDialogs or {}
-StaticPopupDialogs.LATAVERNE_RELOAD = {
-    text = "La Taverne : relevé prêt. Recharger l'interface pour l'écrire dans le fichier ?",
-    button1 = "Recharger", button2 = "Plus tard",
-    OnAccept = function() ReloadUI() end,
-    timeout = 0, whileDead = true, hideOnEscape = true,
-}
+-- which is only offered, never forced. The offer is the addon's own panel, never Blizzard's
+-- StaticPopup: writing StaticPopupDialogs or showing a popup from an addon taints Blizzard's
+-- popups, and the game then blocks their protected actions in the addon's name (0.6.1).
 function LaTaverneAPI.Releve()
     if InCombatLockdown and InCombatLockdown() then
         message("Attends la fin du combat pour faire le relevé.")
@@ -554,7 +554,9 @@ function LaTaverneAPI.Releve()
     end
     message("Relevé : " .. LaTaverneAPI.Summary(LaTaverneAPI.snapshot) .. ".")
     for _, warning in ipairs(LaTaverneAPI.snapshot.warnings or {}) do message(warning) end
-    if StaticPopup_Show then StaticPopup_Show("LATAVERNE_RELOAD")
+    if LaTaverneAPI.ShowPanel then
+        LaTaverneAPI.ShowPanel()
+        message("Pour l'écrire dans le fichier : « Actualiser pour La Taverne » dans la fenêtre, ou /reload.")
     else message("Tape /reload pour écrire le relevé dans le fichier.") end
     return true
 end

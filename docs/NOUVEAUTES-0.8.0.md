@@ -10,7 +10,7 @@ privée sur le serveur du groupe, pour produire des guides Polestar personnels.
 
 | Étape | Quoi | État |
 |---|---|---|
-| 1 | Addon LaTaverne **0.6.0** : relevé complet (argent, xp, position, banque, réputations, quêtes, talents, sorts, monnaies, commissions, caractéristiques), plus rien d'effacé à la déconnexion, `/taverne releve` | testé hors jeu |
+| 1 | Addon LaTaverne **0.6.0** : relevé complet (argent, xp, position, banque, réputations, quêtes, talents, sorts, monnaies, commissions, caractéristiques), plus rien d'effacé à la déconnexion, `/taverne releve` ; **0.6.1** : réputations et sorts par les API modernes de Forever | 0.6.0 essayée en jeu, 0.6.1 testée hors jeu |
 | 2 | Client : archive datée + `etat_actuel.json`, prix Auctionator (7 099 objets « PvE Horde ») | testé sur les vrais fichiers |
 | 3 | Serveur : base SQLite, API `/v1/grimoire`, outil `grimoire` d'ingestion Polestar/GearQuest | **déployé** |
 | 4 | Générateur de guides Polestar, identique au prototype, chaîne acceptée par Polestar | **déployé** (`native-20261130-r2`) |
@@ -20,9 +20,11 @@ privée sur le serveur du groupe, pour produire des guides Polestar personnels.
 aussi au Grimoire » ; jouer avec l'addon 0.6 puis se déconnecter ; dans la fiche du personnage, « Générer mon
 guide Polestar » ; en jeu `/polestar import`, coller, Importer.
 
-**Pas encore fait** : essai en jeu de l'addon 0.6 et de l'import Polestar ; plans réputation / métier /
+**Pas encore fait** : essai en jeu de l'addon 0.6.1 et de l'import Polestar ; talents par l'arbre de traits
+(`C_Traits`) sur Forever ; plans réputation / métier /
 programme du jour (seul `type=gear` existe) ; tables `writs` et `facts` (sources web) ; addon pack Polestar ;
-version de l'application non changée (0.7.0 pas encore publiée) ; rien n'est commité ni publié.
+version de l'application non changée (0.7.0 pas encore publiée) ; commité sur la branche locale
+`feature/0.8.0-grimoire`, rien n'est poussé ni publié.
 
 ## Étape 1 — Addon LaTaverne 0.6.0 : relevé complet et fiable (30 novembre 2026)
 
@@ -98,6 +100,39 @@ sur : argent, réputation, points de talent, nouveau sort, changement de zone, q
 5. Le repli Classic des métiers et la difficulté des recettes (couleur) sur ce client.
 6. Après une déconnexion, le fichier `LaTaverne.lua` contient-il toujours équipement, sacs, métiers, recettes,
    réputations, quêtes terminées, monnaies ? (critère d'acceptation de l'étape 1)
+
+### Addon 0.6.1 — réputations et sorts sur WoW Forever (1er décembre 2026)
+Premier essai en jeu de la 0.6.0 (Groki, relevé du 30/11 à 22 h 24) : « API absentes sur ce client :
+compétences, réputations, talents, sorts », réputations et sorts vides. Le client Forever (interface 16001)
+n'a ni `GetFactionInfo` ni les onglets du grimoire (`GetNumSpellTabs`) : il a les tables modernes.
+
+- **Réputations** : lues par `C_Reputation.GetNumFactions` / `GetFactionDataByIndex` quand elles existent
+  (champs `reaction`, `currentReactionThreshold`, `nextReactionThreshold`, `currentStanding`,
+  `isHeaderWithRep`), sinon comme avant. Mêmes appels et mêmes champs que GearQuestForever et
+  ForeverDungeonJournal, qui tournent sur ce client. Un nombre de factions illisible est signalé au lieu de
+  donner une liste vide. Une catégorie qui a sa propre réputation (« Forever ») est relevée **et** donne son
+  nom aux factions en dessous (Durotar Supply and Logistics → catégorie « Forever »).
+- **Sorts** : lus par `C_SpellBook` (lignes du grimoire, `Enum.SpellBookItemType.Spell` seulement ; les sorts
+  futurs sont écartés) quand les onglets classiques manquent.
+- **Toujours absents sur Forever** : les compétences (pas de liste, comme le note ForeverDungeonJournal) et les
+  talents (arbre de traits `C_Traits`, pas `GetTalentTabInfo`) — l'avertissement continuera de les nommer.
+- **Action bloquée par Blizzard** (signalée en jeu le 1er décembre) : la 0.6.0 réécrivait la variable globale
+  `StaticPopupDialogs` et ouvrait la fenêtre de confirmation de Blizzard pour proposer le rechargement après
+  `/taverne releve`. Une variable écrite par un addon est « contaminée » (*taint*) : les fenêtres de
+  confirmation de Blizzard qui mènent ensuite à une action protégée (détruire un objet, lier un objet,
+  quitter un groupe…) étaient bloquées au nom de La Taverne. La 0.6.1 n'y touche plus : `/taverne releve`
+  ouvre la fenêtre de l'addon, dont le bouton « Actualiser pour La Taverne » enregistre et recharge.
+  `smoke.lua` échoue désormais si un fichier de l'addon écrit une variable globale qui n'est pas la sienne.
+- **`/taverne diag`** liste aussi les API de réputation, de grimoire, de talents (`C_ClassTalents`,
+  `C_Traits`) et de compétences du client.
+- Tests : `smoke.lua` simule un client sans les API classiques (`C_Reputation`, `C_SpellBook`, `Enum`) ;
+  les cinq fichiers de `addon/tests` passent, snapshots régénérés, `cargo test --bin la-taverne-native addon` :
+  23 OK. Nouveau test ignoré `real_export` (`TAVERNE_EXPORT=<…/LaTaverne.lua> cargo test -- --ignored
+  real_export --nocapture`) : le vrai relevé de Groki est accepté (niveau 40, 5 métiers, 146 recettes).
+- Paquet : `dist/Addon-LaTaverne-0.6.1/` (identique aux sources). L'application remplace la 0.6.0 installée.
+
+**À vérifier en jeu** : après `/taverne releve`, l'avertissement ne nomme plus que compétences et talents ;
+réputations (dont Durotar Supply and Logistics) et sorts sont remplis ; `/taverne diag` pour les talents.
 
 ## Étape 2 — Client : archive locale et prix Auctionator (30 novembre 2026)
 

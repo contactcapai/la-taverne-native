@@ -570,6 +570,16 @@ pub fn read_snapshot(path: &Path) -> Result<Snapshot, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A real save, read-only: `TAVERNE_EXPORT=<…/LaTaverne.lua> cargo test -- --ignored real_export --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_export() {
+        let path = std::env::var("TAVERNE_EXPORT").expect("TAVERNE_EXPORT");
+        match read_snapshot(Path::new(&path)) {
+            Ok(s) => println!("lu : {} niveau {}, {} métiers, {} recettes", s.name, s.level, s.professions.len(), s.economy.recipes.len()),
+            Err(e) => panic!("refusé : {e}"),
+        }
+    }
     #[test]
     fn reads_actual_lua_export_from_mocked_game() {
         let s =
@@ -638,7 +648,7 @@ mod tests {
             "../addon/tests/generated-diag-snapshot.lua"
         ))
         .unwrap();
-        assert_eq!(s.addon_version, "0.6.0");
+        assert_eq!(s.addon_version, "0.6.1");
         assert!(s.sources.is_empty());
         let diag = s.diag.expect("diag");
         assert_eq!(diag.comm, "ok");

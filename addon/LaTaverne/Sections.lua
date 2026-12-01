@@ -103,15 +103,38 @@ function readers.skills(s, array)
         end
     end
 end
+-- One row of the reputation list, whatever the client: the modern C_Reputation table
+-- (WoW Forever) or the Classic GetFactionInfo values.
+local function factionRow(i)
+    local R = C_Reputation
+    if R and R.GetFactionDataByIndex then
+        local d = safe(R.GetFactionDataByIndex, i)
+        if type(d) ~= "table" then return nil end
+        return d.name, d.reaction, d.currentReactionThreshold, d.nextReactionThreshold, d.currentStanding,
+            d.isHeader, d.isCollapsed, d.isHeaderWithRep, d.factionID
+    end
+    local name, _, standing, barMin, barMax, value, _, _, isHeader, isCollapsed, hasRep, _, _, factionID = safe(GetFactionInfo, i)
+    return name, standing, barMin, barMax, value, isHeader, isCollapsed, hasRep, factionID
+end
 function readers.reputations(s, array)
-    if not (GetNumFactions and GetFactionInfo) then return false end
+    local count
+    if C_Reputation and C_Reputation.GetNumFactions and C_Reputation.GetFactionDataByIndex then
+        count = safe(C_Reputation.GetNumFactions)
+    elseif GetNumFactions and GetFactionInfo then
+        count = safe(GetNumFactions)
+    else
+        return false
+    end
+    -- The count failing means the list could not be read (reported), not that it is empty.
+    if count == nil then error("reputation count unavailable") end
     local header, collapsed = "", false
-    for i = 1, math.min(tonumber(safe(GetNumFactions)) or 0, 300) do
-        local name, _, standing, barMin, barMax, value, _, _, isHeader, isCollapsed, hasRep, _, _, factionID = safe(GetFactionInfo, i)
+    for i = 1, math.min(tonumber(count) or 0, 300) do
+        local name, standing, barMin, barMax, value, isHeader, isCollapsed, hasRep, factionID = factionRow(i)
         if name then
             if isHeader and isCollapsed then collapsed = true end
-            if isHeader and not hasRep then header = text(name, 80) or ""
-            else
+            -- A header names the category of the factions under it, even when it has its own reputation.
+            if isHeader then header = text(name, 80) or "" end
+            if not isHeader or hasRep then
                 s.reputations[#s.reputations + 1] = { id = num(factionID) or 0, name = text(name, 80),
                     category = header, standing = num(standing) or 0,
                     standingLabel = text(_G["FACTION_STANDING_LABEL" .. tostring(standing)], 40) or "",
@@ -195,6 +218,27 @@ function readers.talents(s, array)
     end
 end
 function readers.spells(s, array)
+    local B = C_SpellBook
+    if not (GetNumSpellTabs and GetSpellTabInfo and GetSpellBookItemInfo)
+        and B and B.GetNumSpellBookSkillLines and B.GetSpellBookSkillLineInfo and B.GetSpellBookItemInfo then
+        -- Modern spellbook (WoW Forever): tables instead of values.
+        local bank = Enum and Enum.SpellBookSpellBank and Enum.SpellBookSpellBank.Player or 0
+        local spellType = Enum and Enum.SpellBookItemType and Enum.SpellBookItemType.Spell or 1
+        for tab = 1, math.min(tonumber(safe(B.GetNumSpellBookSkillLines)) or 0, 8) do
+            local line = safe(B.GetSpellBookSkillLineInfo, tab)
+            if type(line) == "table" then
+                local offset = tonumber(line.itemIndexOffset) or 0
+                for i = offset + 1, offset + math.min(tonumber(line.numSpellBookItems) or 0, 200) do
+                    local item = safe(B.GetSpellBookItemInfo, i, bank)
+                    if type(item) == "table" and item.itemType == spellType and num(item.spellID) and #s.spells < 600 then
+                        s.spells[#s.spells + 1] = { id = num(item.spellID), name = text(item.name, 80) or "",
+                            rank = text(item.subName, 40) or "", tab = text(line.name, 80) or "" }
+                    end
+                end
+            end
+        end
+        return
+    end
     if not (GetNumSpellTabs and GetSpellTabInfo and GetSpellBookItemInfo) then return false end
     for tab = 1, math.min(tonumber(safe(GetNumSpellTabs)) or 0, 8) do
         local tabName, _, offset, count = safe(GetSpellTabInfo, tab)
