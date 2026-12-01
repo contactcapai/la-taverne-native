@@ -84,8 +84,14 @@ async fn calendar(State(app): State<Arc<App>>, Json(body): Json<Value>) -> ApiRe
         }
         *current = next;
     }
+    // A client that does not say it understands group sizes (0.7 and earlier) gets the view its
+    // validation accepts: outings of 5, counted sign-ups only.
+    let modern = body["features"]
+        .as_array()
+        .is_some_and(|f| f.iter().any(|x| x.as_str() == Some(crate::adventures::FEATURE)));
+    let view = if modern { current.clone() } else { current.legacy_view() };
     Ok(Json(
-        serde_json::to_value(&*current).map_err(|_| error(500, "CALENDAR_ERROR"))?,
+        serde_json::to_value(&view).map_err(|_| error(500, "CALENDAR_ERROR"))?,
     ))
 }
 /// Largest accepted body for the group route; every other route keeps the 4 096-byte limit.
@@ -776,6 +782,21 @@ mod tests {
         assert_eq!(app.calendar.lock().await.events[0].signups.len(), 2);
         assert!(calendar(State(app.clone()),Json(json!({"code":"test-group","token":uuid::Uuid::new_v4().to_string(),"player":"Test","action":{"kind":"cancel","id":id,"revision":2}}))).await.is_err());
         assert!(!app.calendar.lock().await.events[0].cancelled);
+        // A raid of 40: a 0.8 client sees it; an older one (no `features`) does not, and the
+        // view it gets still passes its own validation.
+        let raid = |features: Value| {
+            Json(json!({"code":"test-group","token":owner,"player":"Test","features":features,
+                "action":{"kind":"create","dungeon":"Onyxia","starts":now_ms()/1000+7200,"notes":"","size":40}}))
+        };
+        let modern = calendar(State(app.clone()), raid(json!(["groupes"]))).await.unwrap().0;
+        assert_eq!(modern["events"].as_array().unwrap().len(), 2);
+        let list = |features: Value| Json(json!({"code":"test-group","features":features,"action":{"kind":"list"}}));
+        let old = calendar(State(app.clone()), list(Value::Null)).await.unwrap().0;
+        let old: crate::adventures::Calendar = serde_json::from_value(old).unwrap();
+        assert_eq!(old.events.len(), 1, "the raid is left out for an older client");
+        old.validate().unwrap();
+        let new = calendar(State(app.clone()), list(json!(["groupes"]))).await.unwrap().0;
+        assert_eq!(new["events"].as_array().unwrap().len(), 2);
         std::fs::remove_file(file).unwrap();
     }
     #[test]

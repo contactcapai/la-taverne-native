@@ -199,8 +199,158 @@ function readers.questLog(s, array)
         end
     end
 end
+local function spellName(id)
+    if not id then return nil end
+    local name = C_Spell and C_Spell.GetSpellName and safe(C_Spell.GetSpellName, id)
+    if not name and GetSpellInfo then name = safe(GetSpellInfo, id) end
+    return text(name, 80)
+end
+-- WoW Forever keeps the talents in one C_Traits tree per class whose spec columns are node
+-- groups (the same reading as ForeverDungeonJournal's CharacterSnapshot and Polestar's
+-- Compat.TalentConfigs): the active spec group's combat config, else the active config.
+local function traitTalents(s, array)
+    local T, SP, CT = C_Traits, C_SpecializationInfo, C_ClassTalents
+    if not (T and T.GetConfigInfo and T.GetTreeNodes and T.GetNodeInfo and T.GetGroupDisplayInfoByTreeID) then
+        return false
+    end
+    local configID
+    if SP and SP.GetActiveSpecGroup and SP.GetCombatConfigIDForSpecGroup then
+        local group = num(safe(SP.GetActiveSpecGroup))
+        if group then configID = num(safe(SP.GetCombatConfigIDForSpecGroup, group)) end
+    end
+    if not configID and CT and CT.GetActiveConfigID then configID = num(safe(CT.GetActiveConfigID)) end
+    if not configID then return end
+    local config = safe(T.GetConfigInfo, configID)
+    local treeID = type(config) == "table" and type(config.treeIDs) == "table" and num(config.treeIDs[1])
+    if not treeID then return end
+    local displays = safe(T.GetGroupDisplayInfoByTreeID, treeID)
+    if type(displays) ~= "table" then return end
+    local groups, index = {}, {}
+    for _, d in ipairs(displays) do
+        if type(d) == "table" and num(d.groupID) then
+            groups[#groups + 1] = { id = d.groupID, order = num(d.orderIndex) or #groups,
+                name = text(d.displayName, 80) or "", nodes = {} }
+        end
+    end
+    table.sort(groups, function(x, y) return x.order < y.order end)
+    for i, g in ipairs(groups) do index[g.id] = i end
+    local nodeIDs = safe(T.GetTreeNodes, treeID)
+    if type(nodeIDs) ~= "table" then return end
+    for n, nodeID in ipairs(nodeIDs) do
+        if n > 400 then break end
+        local info = safe(T.GetNodeInfo, configID, nodeID)
+        if type(info) == "table" and info.isVisible ~= false and num(info.posX) and num(info.posY) then
+            for _, groupID in ipairs(type(info.groupIDs) == "table" and info.groupIDs or {}) do
+                local g = index[groupID]
+                if g then
+                    local list = groups[g].nodes
+                    list[#list + 1] = { info = info, id = nodeID }
+                    break
+                end
+            end
+        end
+    end
+    -- Rows and columns from the node positions: the smallest gap between distinct values.
+    local function grid(nodes, key)
+        local list, seen = {}, {}
+        for _, n in ipairs(nodes) do
+            local v = n.info[key]
+            if not seen[v] then seen[v] = true; list[#list + 1] = v end
+        end
+        table.sort(list)
+        local step
+        for i = 2, #list do
+            local gap = list[i] - list[i - 1]
+            if gap > 0.5 and (not step or gap < step) then step = gap end
+        end
+        return list[1] or 0, step or 1
+    end
+    local function spellOf(info)
+        if not (T.GetEntryInfo and T.GetDefinitionInfo) then return nil end
+        local entryID = type(info.activeEntry) == "table" and num(info.activeEntry.entryID)
+            or type(info.entryIDs) == "table" and num(info.entryIDs[1])
+        if not entryID then return nil end
+        local entry = safe(T.GetEntryInfo, configID, entryID)
+        local definitionID = type(entry) == "table" and num(entry.definitionID)
+        local definition = definitionID and safe(T.GetDefinitionInfo, definitionID)
+        if type(definition) ~= "table" then return nil end
+        return num(definition.spellID) or num(definition.overriddenSpellID)
+    end
+    for tab, g in ipairs(groups) do
+        if tab > 5 then break end
+        local t = { tab = tab, name = g.name, points = 0, talents = array() }
+        local minX, stepX = grid(g.nodes, "posX")
+        local minY, stepY = grid(g.nodes, "posY")
+        local rows = {}
+        for _, n in ipairs(g.nodes) do
+            local info = n.info
+            local rank = num(info.ranksPurchased) or 0
+            if rank <= 0 then rank = num(info.activeRank) or 0 end
+            if rank > 0 then
+                local spell = spellOf(info)
+                rows[#rows + 1] = { index = num(n.id) or 0, name = spellName(spell) or "",
+                    tier = math.floor((info.posY - minY) / stepY + 0.5) + 1,
+                    column = math.floor((info.posX - minX) / stepX + 0.5) + 1,
+                    rank = rank, maxRank = num(info.maxRanks) or 0, spellID = spell }
+                t.points = t.points + rank
+            end
+        end
+        table.sort(rows, function(x, y) if x.tier ~= y.tier then return x.tier < y.tier end return x.column < y.column end)
+        for i, row in ipairs(rows) do if i <= 60 then t.talents[#t.talents + 1] = row end end
+        s.talents[#s.talents + 1] = t
+    end
+end
 function readers.talents(s, array)
-    if not (GetNumTalentTabs and GetTalentTabInfo and GetNumTalents and GetTalentInfo) then return false end
+    local legacy = GetNumTalentTabs and GetTalentTabInfo and GetNumTalents and GetTalentInfo
+    if legacy then
+        readers.legacyTalents(s, array)
+        for _, t in ipairs(s.talents) do if (t.points or 0) > 0 then return end end
+        -- Forever answers the talent tabs with no points: its talents are in C_Traits.
+        s.talents = array()
+    end
+    local result = traitTalents(s, array)
+    if result == false and not legacy then return false end
+end
+-- The chosen primary tree (Forever's character frame reads it this way), the active spec group
+-- and how many groups the character has (dual spec at level 40).
+function readers.spec(s)
+    local SP = C_SpecializationInfo
+    local groups = (SP and SP.GetNumSpecGroups) or GetNumSpecGroups
+    if not SP and not groups then return false end
+    local spec = {}
+    if SP and SP.GetActiveSpecGroup then spec.group = num(safe(SP.GetActiveSpecGroup)) end
+    if groups then spec.groups = num(safe(groups)) end
+    local classID = select(3, UnitClass("player"))
+    local enabled = not (SP and SP.IsSpecSelectionEnabled) or safe(SP.IsSpecSelectionEnabled, classID)
+    if SP and SP.GetSpecialization and enabled then
+        local index = num(safe(SP.GetSpecialization))
+        if index and index > 0 then
+            spec.index = index
+            if SP.GetSpecializationInfo then
+                local _, name = safe(SP.GetSpecializationInfo, index)
+                spec.name = text(name, 80)
+            end
+        end
+    end
+    if next(spec) then s.spec = spec end
+end
+-- Raid and dungeon lockouts still running: name, size, bosses killed, end date.
+function readers.lockouts(s)
+    if not (GetNumSavedInstances and GetSavedInstanceInfo) then return false end
+    local now = GetServerTime()
+    for i = 1, math.min(tonumber(safe(GetNumSavedInstances)) or 0, 40) do
+        local name, id, reset, _, locked, extended, _, isRaid, maxPlayers, difficultyName, bosses, killed =
+            safe(GetSavedInstanceInfo, i)
+        reset = num(reset)
+        if name and (locked or extended) and reset and reset > 0 then
+            s.lockouts[#s.lockouts + 1] = { name = text(name, 80), id = num(id) or 0,
+                resetAt = now + math.floor(reset), raid = isRaid and true or false,
+                players = num(maxPlayers) or 0, difficulty = text(difficultyName, 40) or "",
+                bosses = num(bosses) or 0, killed = num(killed) or 0, extended = extended and true or false }
+        end
+    end
+end
+function readers.legacyTalents(s, array)
     for tab = 1, math.min(tonumber(safe(GetNumTalentTabs)) or 0, 5) do
         local a, b, c, d, e = safe(GetTalentTabInfo, tab)
         -- Classic: name, icon, pointsSpent, file. Later clients: id, name, description, icon, pointsSpent.
@@ -297,12 +447,13 @@ function readers.stats(s)
 end
 
 local ORDER = { "money", "xp", "position", "skills", "reputations", "questsCompleted", "questLog",
-    "talents", "spells", "currencies", "stats" }
+    "talents", "spec", "spells", "currencies", "stats", "lockouts" }
 local LABELS = { money = "argent", xp = "expérience", position = "position", skills = "compétences",
     reputations = "réputations", questsCompleted = "quêtes terminées", questLog = "journal de quêtes",
-    talents = "talents", spells = "sorts", currencies = "monnaies", stats = "caractéristiques" }
+    talents = "talents", spells = "sorts", currencies = "monnaies", stats = "caractéristiques",
+    spec = "spécialisation", lockouts = "verrous d’instance" }
 local LISTS = { skills = true, reputations = true, questsCompleted = true, questLog = true,
-    talents = true, spells = true, currencies = true }
+    talents = true, spells = true, currencies = true, lockouts = true }
 
 -- Fills s with every section; returns the labels of absent APIs and reading notes.
 function S.Read(s, array)

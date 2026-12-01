@@ -9,6 +9,78 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
+/// One signed-up character's preparation, as known to this PC.
+#[derive(Clone, Debug, Default)]
+pub struct PrepRow {
+    pub name: String,
+    pub level: u32,
+    /// None: the member does not share it.
+    pub prep: Option<crate::group::Prep>,
+}
+/// What « Préparation » needs: preparations by character GUID, and the dungeon quest lists of
+/// the journal (from this PC's relevés): (dungeon name, [(quest id, quest name)]).
+#[derive(Clone, Debug, Default)]
+pub struct PrepContext {
+    pub people: std::collections::BTreeMap<String, PrepRow>,
+    pub dungeons: Vec<(String, Vec<(u64, String)>)>,
+}
+fn same_place(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim().to_lowercase(), b.trim().to_lowercase());
+    !a.is_empty() && !b.is_empty() && (a == b || a.contains(&b) || b.contains(&a))
+}
+/// One line per signed-up character: durability, lockout on this place, quests to take.
+pub fn prep_lines(e: &adventures::Outing, ctx: &PrepContext, now: i64) -> Vec<(String, bool)> {
+    let quests = ctx.dungeons.iter().find(|(name, _)| same_place(name, &e.dungeon)).map(|(_, q)| q);
+    e.signups
+        .iter()
+        .filter(|s| s.status != "bench")
+        .map(|s| {
+            let who = format!("{} (niv. {})", s.character, s.level);
+            let Some(prep) = ctx.people.get(&s.guid).and_then(|r| r.prep.as_ref()) else {
+                return (format!("{who} : préparation non partagée"), false);
+            };
+            let mut parts = vec![];
+            let mut ready = true;
+            if let Some(d) = prep.durability {
+                if d < 30 {
+                    ready = false;
+                    parts.push(format!("durabilité {d} %, à réparer"));
+                } else {
+                    parts.push(format!("durabilité {d} %"));
+                }
+            }
+            match prep.lockouts.iter().find(|l| l.reset_at > now && same_place(&l.name, &e.dungeon)) {
+                Some(l) => {
+                    ready = false;
+                    let bosses = if l.bosses > 0 { format!(", {}/{} boss", l.killed, l.bosses) } else { String::new() };
+                    parts.push(format!("déjà verrouillé{bosses}"));
+                }
+                None => parts.push("pas de verrou".into()),
+            }
+            if let Some(quests) = quests {
+                let todo: Vec<&str> = quests
+                    .iter()
+                    .filter(|(id, _)| !prep.done.contains(id) && !prep.active.contains(id))
+                    .map(|(_, name)| name.as_str())
+                    .collect();
+                let active = quests.iter().filter(|(id, _)| prep.active.contains(id)).count();
+                if !todo.is_empty() {
+                    ready = false;
+                    let shown: Vec<&str> = todo.iter().take(4).copied().collect();
+                    let more = if todo.len() > 4 { format!(" et {} autre(s)", todo.len() - 4) } else { String::new() };
+                    parts.push(format!("quêtes à prendre : {}{more}", shown.join(", ")));
+                }
+                if active > 0 {
+                    parts.push(format!("{active} quête(s) en cours"));
+                }
+                if todo.is_empty() && active == 0 {
+                    parts.push("quêtes du donjon déjà faites".into());
+                }
+            }
+            (format!("{who} : {}", parts.join(" · ")), ready)
+        })
+        .collect()
+}
 /// Pause between two automatic refreshes of the group calendar, and after a failed one.
 const REFRESH: Duration = Duration::from_secs(60);
 const REFRESH_AFTER_FAILURE: Duration = Duration::from_secs(300);
@@ -28,6 +100,10 @@ pub struct Planner {
     notes: String,
     create: bool,
     role: String,
+    /// Group size and role caps of the outing being created; sign-up status.
+    size: u32,
+    caps: adventures::Caps,
+    status_choice: String,
     character: usize,
     month: chrono::NaiveDate,
     day: Option<chrono::NaiveDate>,
@@ -68,6 +144,9 @@ impl Default for Planner {
             notes: String::new(),
             create: false,
             role: "DPS".into(),
+            size: 5,
+            caps: adventures::Caps::default_for(5),
+            status_choice: "yes".into(),
             character: 0,
             month: today.with_day(1).unwrap(),
             day: None,
@@ -249,7 +328,7 @@ impl Planner {
                     || root.password().is_some() || root.query().is_some() || root.fragment().is_some() {return Err("Serveur HTTPS requis".into())}
                 if code.trim().is_empty(){return Err("Renseignez le code du groupe dans les réglages de connexion.".into())}
                 let client=reqwest::blocking::Client::builder().timeout(Duration::from_secs(12)).redirect(reqwest::redirect::Policy::none()).build().map_err(|e|e.to_string())?;
-                let r=client.post(root.join("/v1/calendar").map_err(|e|e.to_string())?).json(&serde_json::json!({"code":code,"token":token,"player":player,"action":action})).send().map_err(|_|"Serveur indisponible. Aucune modification confirmée : actualisez avant de réessayer.".to_string())?;
+                let r=client.post(root.join("/v1/calendar").map_err(|e|e.to_string())?).json(&serde_json::json!({"code":code,"token":token,"player":player,"action":action,"features":[adventures::FEATURE]})).send().map_err(|_|"Serveur indisponible. Aucune modification confirmée : actualisez avant de réessayer.".to_string())?;
                 let status=r.status();let mut bytes=vec![];r.take(2_000_001).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
                 if bytes.len()>2_000_000{return Err("Réponse trop volumineuse".into())}
                 if !status.is_success(){return Err(if status.as_u16()==404 {"Le serveur doit être mis à jour pour activer le calendrier partagé.".into()}else{
@@ -262,6 +341,7 @@ impl Planner {
         &mut self,
         ui: &mut egui::Ui,
         characters: &[(String, String, u32)],
+        prep: &PrepContext,
         dungeons: &[String],
     ) {
         if self.poll_worker() {
@@ -335,6 +415,30 @@ impl Planner {
                             .char_limit(5),
                     );
                 });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Groupe");
+                    let before = self.size;
+                    egui::ComboBox::from_id_salt("outing-size")
+                        .selected_text(size_label(self.size))
+                        .show_ui(ui, |ui| {
+                            for size in adventures::SIZES {
+                                ui.selectable_value(&mut self.size, size, size_label(size));
+                            }
+                        });
+                    if self.size != before {
+                        self.caps = adventures::Caps::default_for(self.size);
+                    }
+                    ui.label("Tanks");
+                    ui.add(egui::DragValue::new(&mut self.caps.tank).range(0..=self.size));
+                    ui.label("Soigneurs");
+                    ui.add(egui::DragValue::new(&mut self.caps.heal).range(0..=self.size));
+                    ui.label("DPS");
+                    ui.add(egui::DragValue::new(&mut self.caps.dps).range(0..=self.size));
+                    let total = self.caps.total();
+                    if total != self.size {
+                        ui.colored_label(Color32::from_rgb(214, 110, 86), format!("{total} / {} places", self.size));
+                    }
+                });
                 ui.add(
                     egui::TextEdit::singleline(&mut self.notes)
                         .hint_text("Rendez-vous, niveau souhaité, objectif…")
@@ -357,6 +461,8 @@ impl Planner {
                             dungeon: self.dungeon.trim().into(),
                             starts,
                             notes: self.notes.clone(),
+                            size: Some(self.size),
+                            caps: Some(self.caps),
                         }),
                         Err(e) => self.status = e,
                     }
@@ -468,6 +574,13 @@ impl Planner {
                         ui.selectable_value(&mut self.role, r.into(), r);
                     }
                 });
+            egui::ComboBox::from_id_salt("outing-status")
+                .selected_text(status_label(&self.status_choice))
+                .show_ui(ui, |ui| {
+                    for st in adventures::STATUSES {
+                        ui.selectable_value(&mut self.status_choice, st.into(), status_label(st));
+                    }
+                });
         });
         let me = adventures::actor(&self.token).unwrap_or_default();
         let shown: Vec<_> = events
@@ -488,28 +601,57 @@ impl Planner {
                         .map(|d| d.format("%d/%m à %H:%M").to_string())
                         .unwrap_or_default();
                     ui.label(format!(
-                        "{when} · proposé par {} · {} / 5",
+                        "{when} · {} · proposé par {} · {} / {} inscrits",
+                        size_label(e.size),
                         e.organizer,
-                        e.signups.len()
+                        e.confirmed().count(),
+                        e.size
                     ));
                     if !e.notes.is_empty() {
                         ui.label(&e.notes);
                     }
+                    let caps = e.caps();
                     for role in adventures::ROLES {
                         let names = e
-                            .signups
-                            .iter()
+                            .confirmed()
                             .filter(|s| s.role == role)
                             .map(|s| format!("{} (niv. {}, {})", s.character, s.level, s.player))
                             .collect::<Vec<_>>();
+                        let cap = caps.of(role);
                         ui.label(format!(
-                            "{role} : {}",
+                            "{role} {}/{cap} : {}",
+                            names.len(),
                             if names.is_empty() {
-                                "place disponible".into()
+                                "places disponibles".into()
+                            } else if names.len() < cap as usize {
+                                format!("{} · reste {}", names.join(", "), cap as usize - names.len())
                             } else {
                                 names.join(", ")
                             }
                         ));
+                    }
+                    for (status, title) in [("maybe", "Peut-être"), ("bench", "Remplaçants")] {
+                        let names = e
+                            .signups
+                            .iter()
+                            .filter(|s| s.status == status)
+                            .map(|s| format!("{} ({}, niv. {}, {})", s.character, s.role, s.level, s.player))
+                            .collect::<Vec<_>>();
+                        if !names.is_empty() {
+                            ui.label(RichText::new(format!("{title} : {}", names.join(", "))).color(Color32::from_rgb(157, 177, 172)));
+                        }
+                    }
+                    if self.remote && !e.cancelled && e.starts > chrono::Utc::now().timestamp() && !e.signups.is_empty() {
+                        egui::CollapsingHeader::new("Préparation")
+                            .id_salt(("prep", &e.id))
+                            .show(ui, |ui| {
+                                for (line, ready) in prep_lines(e, prep, chrono::Utc::now().timestamp()) {
+                                    ui.label(RichText::new(format!("{} {line}", if ready { "✓" } else { "•" })).color(
+                                        if ready { Color32::from_rgb(92, 168, 104) } else { Color32::from_rgb(215, 222, 214) },
+                                    ));
+                                }
+                                ui.small("Quêtes, verrous et durabilité de ceux qui partagent leur préparation (Aventures → fiche du personnage). Quêtes lues dans le journal des donjons de ce PC.");
+                            });
                     }
                     if e.cancelled {
                         ui.label("Sortie annulée");
@@ -539,6 +681,7 @@ impl Planner {
                                             guid: c.1.clone(),
                                             level: c.2,
                                             role: self.role.clone(),
+                                            status: Some(self.status_choice.clone()),
                                         });
                                     }
                                 }
@@ -574,6 +717,19 @@ impl Planner {
         }
     }
 }
+fn size_label(size: u32) -> String {
+    match size {
+        5 => "5 (donjon)".into(),
+        n => format!("{n} (raid)"),
+    }
+}
+fn status_label(status: &str) -> &'static str {
+    match status {
+        "maybe" => "Peut-être",
+        "bench" => "Remplaçant",
+        _ => "Je viens",
+    }
+}
 fn local_date(t: i64) -> Option<chrono::NaiveDate> {
     chrono::Local
         .timestamp_opt(t, 0)
@@ -590,4 +746,56 @@ fn parse_local(date: &str, time: &str) -> Result<i64, String> {
         .ok_or_else(|| {
             "Heure ambiguë ou inexistante au changement d’heure. Choisissez une autre heure.".into()
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::group::{Prep, PrepLockout};
+
+    #[test]
+    fn preparation_lines_tell_who_is_ready() {
+        let now = 1_800_000_000;
+        let signup = |guid: &str, status: &str| adventures::Signup {
+            actor: guid.into(),
+            player: "P".into(),
+            character: guid.into(),
+            guid: guid.into(),
+            role: "DPS".into(),
+            level: 41,
+            status: status.into(),
+        };
+        let e = adventures::Outing {
+            id: "x".into(),
+            revision: 1,
+            owner: "o".into(),
+            organizer: "Brice".into(),
+            dungeon: "Repaire d’Onyxia".into(),
+            starts: now + 3600,
+            notes: String::new(),
+            cancelled: false,
+            signups: vec![signup("prêt", "yes"), signup("pas-prêt", "maybe"), signup("muet", "yes"), signup("banc", "bench")],
+            size: 40,
+            caps: None,
+        };
+        let mut ctx = PrepContext::default();
+        ctx.dungeons.push(("Onyxia".into(), vec![(1, "Clé".into()), (2, "Tête".into())]));
+        let mut ready = Prep { captured_at: now, durability: Some(90), ..Default::default() };
+        ready.done = vec![1, 2];
+        let mut late = Prep { captured_at: now, durability: Some(12), ..Default::default() };
+        late.active = vec![1];
+        late.lockouts.push(PrepLockout { name: "Repaire d’Onyxia".into(), reset_at: now + 60, players: 40, bosses: 1, killed: 1 });
+        for (guid, prep) in [("prêt", Some(ready)), ("pas-prêt", Some(late)), ("muet", None)] {
+            ctx.people.insert(guid.into(), PrepRow { name: guid.into(), level: 41, prep });
+        }
+        let lines = prep_lines(&e, &ctx, now);
+        assert_eq!(lines.len(), 3, "substitutes are left out");
+        assert!(lines[0].1 && lines[0].0.contains("quêtes du donjon déjà faites") && lines[0].0.contains("pas de verrou"));
+        let not = &lines[1].0;
+        assert!(!lines[1].1);
+        assert!(not.contains("à réparer") && not.contains("déjà verrouillé, 1/1 boss") && not.contains("quêtes à prendre : Tête") && not.contains("1 quête(s) en cours"), "{not}");
+        assert!(lines[2].0.ends_with("préparation non partagée") && !lines[2].1);
+        // A lockout past its reset no longer counts.
+        assert!(prep_lines(&e, &ctx, now + 120)[1].0.contains("pas de verrou"));
+    }
 }

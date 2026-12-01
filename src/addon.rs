@@ -60,6 +60,20 @@ pub struct Snapshot {
     pub stats: std::collections::BTreeMap<String, f64>,
     #[serde(default, deserialize_with = "lenient_list", skip_serializing_if = "Vec::is_empty")]
     pub writs: Vec<Writ>,
+    // Addon 0.7: language-independent class and race (« PALADIN », « Scourge »), sex (2 male,
+    // 3 female), spec, talent trees (C_Traits on Forever), running instance lockouts.
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "String::is_empty")]
+    pub class_file: String,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "String::is_empty")]
+    pub race_file: String,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub sex: Option<u8>,
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub spec: Option<Spec>,
+    #[serde(default, deserialize_with = "lenient_list", skip_serializing_if = "Vec::is_empty")]
+    pub talents: Vec<TalentTree>,
+    #[serde(default, deserialize_with = "lenient_list", skip_serializing_if = "Vec::is_empty")]
+    pub lockouts: Vec<Lockout>,
     /// When each section was read (a section kept from an earlier capture keeps its date).
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub field_captured_at: std::collections::BTreeMap<String, i64>,
@@ -157,6 +171,106 @@ pub struct Writ {
     pub count: u32,
     #[serde(default)]
     pub in_quest_log: bool,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Spec {
+    /// Chosen primary tree (1-based), when the client has spec selection.
+    #[serde(default)]
+    pub index: Option<u32>,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Active spec group and how many the character has (2 = dual spec).
+    #[serde(default)]
+    pub group: Option<u32>,
+    #[serde(default)]
+    pub groups: Option<u32>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TalentTree {
+    #[serde(default)]
+    pub tab: u32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub points: u32,
+    #[serde(default, deserialize_with = "lenient_list")]
+    pub talents: Vec<Talent>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Talent {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub tier: u32,
+    #[serde(default)]
+    pub column: u32,
+    #[serde(default)]
+    pub rank: u32,
+    #[serde(default)]
+    pub max_rank: u32,
+    #[serde(default, rename = "spellID")]
+    pub spell_id: Option<u64>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Lockout {
+    pub name: String,
+    #[serde(default)]
+    pub id: i64,
+    /// Server time the lockout ends.
+    pub reset_at: i64,
+    #[serde(default)]
+    pub raid: bool,
+    #[serde(default)]
+    pub players: u32,
+    #[serde(default)]
+    pub difficulty: String,
+    #[serde(default)]
+    pub bosses: u32,
+    #[serde(default)]
+    pub killed: u32,
+    #[serde(default)]
+    pub extended: bool,
+}
+impl Snapshot {
+    /// The class's language-independent token: the addon's (0.7), else from the French or
+    /// English class name, masculine or feminine.
+    pub fn class_token(&self) -> String {
+        if !self.class_file.is_empty() {
+            return self.class_file.to_uppercase();
+        }
+        class_token(&self.class_name)
+    }
+    /// The spec's name: chosen primary tree, else the talent tree with the most points.
+    pub fn spec_name(&self) -> Option<String> {
+        if let Some(name) = self.spec.as_ref().and_then(|s| s.name.clone()).filter(|n| !n.is_empty()) {
+            return Some(name);
+        }
+        self.talents.iter().filter(|t| t.points > 0).max_by_key(|t| t.points).map(|t| t.name.clone())
+    }
+    /// Lockouts still running at `now` (server time), soonest end first.
+    pub fn running_lockouts(&self, now: i64) -> Vec<&Lockout> {
+        let mut running: Vec<&Lockout> = self.lockouts.iter().filter(|l| l.reset_at > now).collect();
+        running.sort_by_key(|l| l.reset_at);
+        running
+    }
+}
+/// « Paladin », « Guerrière », « Warlock » -> « PALADIN », « WARRIOR », « WARLOCK ».
+pub fn class_token(name: &str) -> String {
+    match name.trim().to_lowercase().as_str() {
+        "guerrier" | "guerrière" | "warrior" => "WARRIOR",
+        "paladin" => "PALADIN",
+        "chasseur" | "chasseresse" | "hunter" => "HUNTER",
+        "voleur" | "voleuse" | "rogue" => "ROGUE",
+        "prêtre" | "prêtresse" | "priest" => "PRIEST",
+        "chaman" | "chamane" | "shaman" => "SHAMAN",
+        "mage" => "MAGE",
+        "démoniste" | "warlock" => "WARLOCK",
+        "druide" | "druidesse" | "druid" => "DRUID",
+        other => return other.to_uppercase(),
+    }
+    .into()
 }
 fn one() -> u32 {
     1
@@ -511,6 +625,28 @@ impl Snapshot {
         if self.xp.as_ref().is_some_and(|x| x.max == 0) {
             self.xp = None;
         }
+        if !self.class_file.chars().all(|c| c.is_ascii_alphabetic()) || self.class_file.len() > 20 {
+            self.class_file.clear();
+        }
+        if !self.race_file.chars().all(|c| c.is_ascii_alphanumeric()) || self.race_file.len() > 30 {
+            self.race_file.clear();
+        }
+        if !matches!(self.sex, Some(2) | Some(3)) {
+            self.sex = None;
+        }
+        if let Some(spec) = &mut self.spec {
+            if spec.name.as_ref().is_some_and(|n| !ok(n, 80)) {
+                spec.name = None;
+            }
+        }
+        self.talents.retain(|t| ok(&t.name, 80) && t.points <= 200);
+        self.talents.truncate(5);
+        for t in &mut self.talents {
+            t.talents.retain(|x| ok(&x.name, 80) && x.rank <= 10);
+            t.talents.truncate(60);
+        }
+        self.lockouts.retain(|l| !l.name.is_empty() && ok(&l.name, 160) && ok(&l.difficulty, 80) && l.reset_at > 1_000_000_000);
+        self.lockouts.truncate(40);
         for item in &mut self.equipment {
             if item.durability_max == Some(0) || item.durability > item.durability_max {
                 item.durability = None;
@@ -818,6 +954,25 @@ mod tests {
         assert_eq!(again, s);
     }
     #[test]
+    fn reads_the_0_7_class_spec_talents_and_lockouts() {
+        let s = parse_saved_variables(include_bytes!("../addon/tests/generated-snapshot.lua")).unwrap();
+        assert_eq!(s.class_token(), "WARLOCK");
+        let spec = s.spec.clone().expect("spec");
+        assert_eq!((spec.index, spec.groups), (Some(2), Some(2)));
+        assert_eq!(s.spec_name().as_deref(), Some("Protection"));
+        assert!(s.talents.iter().any(|t| t.points > 0), "talent points");
+        assert_eq!(s.lockouts.len(), 1);
+        let lock = &s.lockouts[0];
+        assert!(lock.raid && lock.players == 40 && lock.name.contains("Onyxia"));
+        assert_eq!(s.running_lockouts(lock.reset_at - 1).len(), 1);
+        assert!(s.running_lockouts(lock.reset_at).is_empty(), "a lockout past its reset is hidden");
+        // Without a chosen spec, the tree with the most points names it.
+        let mut no_choice = s.clone();
+        no_choice.spec = None;
+        assert_eq!(no_choice.spec_name(), no_choice.talents.iter().max_by_key(|t| t.points).map(|t| t.name.clone()));
+        assert_eq!(class_token("Guerrière"), "WARRIOR");
+    }
+    #[test]
     fn a_malformed_0_6_section_never_rejects_the_export() {
         let mut v: serde_json::Value = serde_json::from_slice(&export_json(include_bytes!("../addon/tests/generated-snapshot.lua")).unwrap()).unwrap();
         v["money"] = serde_json::json!("beaucoup");
@@ -904,7 +1059,7 @@ mod tests {
             "../addon/tests/generated-diag-snapshot.lua"
         ))
         .unwrap();
-        assert_eq!(s.addon_version, "0.6.2");
+        assert_eq!(s.addon_version, "0.7.0");
         assert!(s.sources.is_empty());
         let diag = s.diag.expect("diag");
         assert_eq!(diag.comm, "ok");

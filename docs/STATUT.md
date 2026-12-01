@@ -31,9 +31,11 @@ Dernière mise à jour : 1er décembre 2026.
 | Outils du jukebox hors de l'exe (téléchargés une fois, au premier usage) | **testé + outils déposés sur le serveur** (1/12) | groupe | exe 217 → 85 Mo ; voir « Allègement » ci-dessous |
 | Discussion + images | publié | groupe | — |
 | Calendrier du groupe, rappels, annonces Discord | publié | groupe | — |
+| **Calendrier des raids** : sorties de 5, 10, 20 ou 40, rôles réglables (composition par défaut 2/3/5, 3/5/12, 5/10/25), inscription « Je viens », « Peut-être » ou « Remplaçant », composition affichée (Tank 1/2…). Les clients 0.7 et avant reçoivent une vue compatible (sorties de 5, inscrits fermes) | **serveur déployé** (`native-20261201-r2`, 1/12) ; client à publier | groupe | les amis ne voient les raids qu’après la mise à jour du client ; sorties récurrentes pas faites ; retour arrière du serveur : un calendrier avec un raid empêcherait une ancienne API de démarrer (voir STATUT, déploiement) |
 | Carnet d'aventures (fiches perso, sacs, équipement, quêtes Dungeon Journal) | publié | groupe | chacun ne voit que ses propres persos en détail |
 | Atelier (artisanat, AHledger web, prix) | publié | groupe | — |
 | Mémoire du groupe (« qui fabrique quoi ») | publié | groupe | — |
+| **Préparation de sortie** : case « Partager aussi ma préparation » (quêtes de donjon prises ou faites, verrous en cours, durabilité ; jamais l’or ni les sacs) ; dans le calendrier, volet « Préparation » de chaque sortie : par inscrit, durabilité, verrou sur ce lieu, quêtes du donjon encore à prendre | **serveur déployé** (`native-20261201-r3`, 1/12) ; client à publier | groupe | les quêtes du donjon viennent du journal (ForeverDungeonJournal) du PC qui regarde ; un serveur non mis à jour ignore le bloc |
 | Partage d'écran (+ son) | déployé | groupe | client non publié |
 | Voir qui est dans les salons sans entrer | déployé | groupe | client non publié |
 
@@ -41,6 +43,7 @@ Dernière mise à jour : 1er décembre 2026.
 | Brique | État | Pour qui | Limite connue |
 |---|---|---|---|
 | Addon : relevé complet (argent, rép., quêtes, sorts, banque…) | essayé en jeu (0.6.1) | toutes classes | talents (`C_Traits`) et compétences absents sur Forever |
+| **Addon 0.7.0** : classe exacte (`classFile`), race, sexe ; spécialisation et double spé ; talents par `C_Traits` (Forever) ; verrous d’instance avec leur fin. Appli : spé sous le nom, onglet Talents, verrous dans le résumé, filtre des quêtes de classe par la classe exacte | **codé, testé hors jeu** (1/12) | toutes classes | à essayer en jeu (WoW fermé pour que l’appli installe la 0.7.0) |
 | Archive locale datée + `etat_actuel.json` | testé hors jeu | moi | dossier proposé = `D:\COWORK\wow\base\releves` |
 | Prix Auctionator | testé hors jeu | moi | royaume « PvE Horde » |
 | Base Grimoire sur le serveur (SQLite) | déployé | **moi seul** | une seule clé (`TAVERNE_GRIMOIRE_KEY`) = un seul joueur |
@@ -51,6 +54,7 @@ Dernière mise à jour : 1er décembre 2026.
 | Guides réputation / métier / programme du jour | cadré | — | seul `type=gear` existe |
 | **Codex** : objets et factions du client Forever (wago.tools), `grimoire codex` | **déployé** (`native-20261201-r1`, 1/12) | groupe | 19 403 objets EN/FR, faction et classes autorisées ; stats des objets : viendront de ForeverDB.net. Voir [CODEX.md](CODEX.md) |
 | **Codex** : ForeverDB.net (meilleur équipement par spé et niveau, quêtes, métiers, butin) | demande d'accès envoyée (1/12) | groupe | clé côté serveur seulement, jamais dans l'appli ; crédit « Data from ForeverDB.net » visible partout où la donnée s'affiche |
+| **Mes alts** : tous les personnages du compte lus dans Polestar (`PolestarDB.alts.chars`) : niveau, xp, or, repos, zone, métiers, dernière connexion ; total de l’or ; ceux que La Taverne n’a pas encore relevés sont signalés. Lecteur Lua sûr (`src/alts.rs`, rien n’est exécuté) | **codé, testé sur le vrai fichier** (1/12 : 2 persos, 2 ms) | groupe (privé) | page « Tous mes personnages » ; demande Polestar installé |
 | Import du guide dans Polestar | testé hors jeu (`verifier-import-polestar.lua`) | — | jamais essayé en jeu |
 | Addon pack Polestar, addon pont temps réel | cadré | — | — |
 
@@ -71,6 +75,19 @@ Dernière mise à jour : 1er décembre 2026.
   `.gz` (143 Mo, empreintes vérifiées sur place) dans `updates/music-tools/2026.10.26-v1/` ; `location` dédiée
   dans `config/updates-nginx.conf` (cache immuable), `nginx -t` OK ; seul `native-updates` recréé. Retour arrière :
   remettre la sauvegarde et recréer `native-updates` (les anciens clients n'utilisent pas ce chemin).
+
+### Déploiement du calendrier des raids (1er décembre 2026, accord de Brice)
+- Sauvegarde `backups/avant-raids-20261201T110105Z` (sources, config, état ; aucun fichier de calendrier n’existait encore sur le serveur).
+- Envoyés : `server/api.rs` (vue compatible selon `features`), `server/announce.rs` (« n / taille inscrits »), `src/adventures.rs` (tailles, rôles, statuts). Image `native-20261201-r2`, 36 tests OK sur le serveur.
+- Essai en conteneur jetable sur l’état réel : création d’un raid de 40 ; une liste sans `features` (client 0.7 et avant) ne le contient pas, une liste avec `["groupes"]` oui ; Grimoire 200.
+- Bascule de `native-api` puis recréation de `native-gateway` : HTTPS 200.
+- **Retour arrière** : `RELEASE=native-20261201-r1` dans `.env`, `docker compose up -d --no-deps native-api` puis `--force-recreate native-gateway`. Si une sortie de 10/20/40 (ou un « peut-être », un remplaçant) a été créée entre-temps, l’ancienne API refuse ce calendrier au démarrage : remettre aussi `runtime/state/admission.calendar.json` de la sauvegarde (il n’existait pas : le supprimer).
+
+### Déploiement de la préparation de sortie (1er décembre 2026, accord de Brice)
+- Sauvegarde `backups/avant-preparation-20261201T112352Z`. Envoyé : `src/group.rs` seul. Image `native-20261201-r3`, 37 tests OK sur le serveur.
+- Premier essai en conteneur jetable : la fiche avec préparation refusée (400). Les quêtes étaient un dictionnaire indexé par numéro, que l’API (lecture via `serde_json::Value`) ne relit pas ; remplacées par deux listes (`done`, `active`) et un test qui passe par le même chemin. Le serveur en service n’avait pas été touché.
+- Second essai : fiche avec préparation acceptée et gardée en entier, fiche d’ancien client acceptée, santé 200. Bascule de `native-api` puis `native-gateway` : HTTPS 200, Grimoire OK.
+- Retour arrière : `RELEASE=native-20261201-r2`, même commandes ; l’ancienne API ignore le bloc `prep` (elle le retire des fiches qu’elle réécrit).
 
 ## Prochain sprint
 

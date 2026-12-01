@@ -144,9 +144,11 @@ local SECTIONS = {
     { "bank", "banque", nil, true },
     { "skills", "compétences" }, { "questsCompleted", "quêtes terminées" }, { "questLog", "journal de quêtes" },
     { "talents", "talents", anyPoints }, { "spells", "sorts" }, { "currencies", "monnaies" },
+    -- Lockouts may be read empty at logout; the application hides the ones past their reset.
+    { "lockouts", "verrous d’instance", nil, true },
 }
 -- Single values: kept when this reading could not get them.
-local VALUES = { "money", "xp", "position", "stats" }
+local VALUES = { "money", "xp", "position", "stats", "spec" }
 -- At PLAYER_LOGOUT the WoW Forever client answers 0 for the money, and quest titles without level,
 -- objectives or completion (seen on Groki, 1 Dec 2026). Those keep the session's last reading,
 -- which the money and quest events keep current.
@@ -257,10 +259,13 @@ local function capture(atLogout)
     if not name or not guid then return false end
     local _, _, _, interface = GetBuildInfo()
     local s = {
-        schemaVersion = 1, addonVersion = "0.6.2", capturedAt = GetServerTime(),
+        schemaVersion = 1, addonVersion = "0.7.0", capturedAt = GetServerTime(),
         interface = interface, guid = guid, name = name, realm = realm or GetRealmName(),
         level = UnitLevel("player"), race = UnitRace("player"),
         className = UnitClass("player"), faction = UnitFactionGroup("player") or "",
+        -- Language-independent tokens (0.7): "PALADIN", "Scourge"; sex 2 male, 3 female.
+        classFile = select(2, UnitClass("player")) or "", raceFile = select(2, UnitRace("player")) or "",
+        sex = UnitSex and UnitSex("player") or nil,
         guild = GetGuildInfo("player") or "", equipment = array(), bags = array(),
         professions = array(), warnings = array(), sources = {},
     }

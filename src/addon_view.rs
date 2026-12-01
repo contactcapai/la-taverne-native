@@ -22,6 +22,11 @@ pub(super) struct View {
     guides: Option<(String, u64, Vec<crate::guides::SavedGuide>)>,
     guide_open: usize,
     guide_copied: bool,
+    /// Every character of the WoW account, from Polestar.
+    alts: crate::alts::State,
+    /// Preparations published in the group memory, by character GUID, and the group revision
+    /// they were read at.
+    group_preps: (u64, std::collections::BTreeMap<String, crate::ui_calendar::PrepRow>),
 }
 /// 2 345 678 cuivre -> « 234 po 56 pa 78 pc ».
 fn money(copper: u64) -> String {
@@ -79,6 +84,22 @@ fn standing_color(standing: u32) -> Color32 {
     }
 }
 const WORN: Color32 = Color32::from_rgb(214, 110, 86);
+/// « PALADIN » -> « Paladin ».
+fn class_label(token: &str) -> String {
+    match token {
+        "WARRIOR" => "Guerrier",
+        "PALADIN" => "Paladin",
+        "HUNTER" => "Chasseur",
+        "ROGUE" => "Voleur",
+        "PRIEST" => "Prêtre",
+        "SHAMAN" => "Chaman",
+        "MAGE" => "Mage",
+        "WARLOCK" => "Démoniste",
+        "DRUID" => "Druide",
+        other => other,
+    }
+    .to_string()
+}
 fn panel() -> egui::Frame {
     egui::Frame::new()
         .fill(PANEL)
@@ -205,6 +226,37 @@ impl AddonPanel {
         ui.add_space(8.);
         browse
     }
+    /// The group memory changed: keep each published character's preparation (by GUID).
+    pub fn observe_group(&mut self, group: &crate::group::Group, revision: u64) {
+        if self.view.group_preps.0 == revision && revision != 0 {
+            return;
+        }
+        let mut people = std::collections::BTreeMap::new();
+        for c in group.members.iter().flat_map(|m| m.characters.iter()) {
+            let guid = c.key.split_once(':').map(|(_, g)| g).unwrap_or(&c.key).to_string();
+            people.insert(guid, crate::ui_calendar::PrepRow { name: c.name.clone(), level: c.level, prep: c.prep.clone() });
+        }
+        self.view.group_preps = (revision, people);
+    }
+    /// The group's preparations, this PC's own characters (always known here, shared or not)
+    /// and the dungeon quest lists of this PC's journal.
+    fn prep_context(&self) -> crate::ui_calendar::PrepContext {
+        let now = chrono::Utc::now().timestamp();
+        let mut ctx = crate::ui_calendar::PrepContext { people: self.view.group_preps.1.clone(), dungeons: vec![] };
+        let mut seen = std::collections::BTreeSet::new();
+        for s in self.saved.sources.iter().filter_map(|s| s.snapshot.as_ref()) {
+            ctx.people.insert(
+                s.guid.clone(),
+                crate::ui_calendar::PrepRow { name: s.name.clone(), level: s.level, prep: Some(super::prep_of(s, now)) },
+            );
+            for d in &s.dungeons {
+                if seen.insert(d.name.to_lowercase()) {
+                    ctx.dungeons.push((d.name.clone(), d.quests.iter().map(|q| (q.id, q.name.clone())).collect()));
+                }
+            }
+        }
+        ctx
+    }
     pub fn configure_calendar(&mut self, api: &str, code: &str, player: &str) {
         if self.grimoire.api != api {
             self.grimoire.api = api.to_string();
@@ -301,6 +353,8 @@ impl AddonPanel {
                                 ui.columns(count,|cols|{for (i,source) in row.iter().enumerate(){self.roster_card(&mut cols[i],source);}});
                                 ui.add_space(8.);
                             }
+                            self.view.alts.poll(self.saved.wow_folder.as_deref());
+                            self.draw_alts(ui);
                             if !elsewhere.is_empty(){
                                 ui.add_space(4.);
                                 ui.heading("Retrouvés dans la mémoire du groupe");
@@ -317,7 +371,8 @@ impl AddonPanel {
                         3=>{
                             let chars=self.saved.sources.iter().filter_map(|src|src.snapshot.as_ref().map(|s|(display_name(src,s),format!("{}:{}",s.realm,s.guid),s.level))).collect::<Vec<_>>();
                             let names=self.saved.sources.iter().filter_map(|s|s.snapshot.as_ref()).flat_map(|s|s.dungeons.iter().map(|d|d.name.clone())).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
-                            self.view.planner.draw(ui,&chars,&names);
+                            let ctx=self.prep_context();
+                            self.view.planner.draw(ui,&chars,&ctx,&names);
                         }
                         _=>{
                             if let Some(kind)=self.installation_controls(ui,picker_busy) { browse=Some(kind); }
@@ -473,10 +528,14 @@ impl AddonPanel {
                 .portrait(ui, &s.class_name, &s.race, Vec2::splat(52.));
             ui.vertical(|ui| {
                 ui.heading(RichText::new(display_name(&source, s)).color(GOLD));
-                ui.label(format!(
-                    "{} · {} · niveau {}",
-                    s.race, s.class_name, s.level
-                ));
+                let spec = s
+                    .spec_name()
+                    .map(|name| {
+                        let dual = s.spec.as_ref().and_then(|p| p.groups).is_some_and(|g| g > 1);
+                        format!(" · {name}{}", if dual { " (double spé)" } else { "" })
+                    })
+                    .unwrap_or_default();
+                ui.label(format!("{} · {} · niveau {}{spec}", s.race, s.class_name, s.level));
                 ui.small(age(s)).on_hover_text(s.date());
             });
         });
@@ -547,6 +606,16 @@ impl AddonPanel {
             self.save();
         }
         if published {
+            if ui
+                .checkbox(
+                    &mut self.saved.share_prep,
+                    "Partager aussi ma préparation de sortie (quêtes de donjon prises ou faites, verrous, durabilité)",
+                )
+                .on_hover_text("L’organisateur d’une sortie voit qui doit encore prendre les quêtes du donjon, qui est déjà verrouillé et qui doit réparer. Jamais l’or, les sacs ni la banque. Vaut pour tous vos personnages publiés.")
+                .changed()
+            {
+                self.save();
+            }
             ui.small(format!(
                 "Identité, métiers et {} recette(s) relevée(s) sont conservés sur le serveur du groupe et lisibles par ceux qui ont le code. Jamais les sacs ni l’équipement. Pour retirer : décochez, ou « Tout retirer du serveur » dans Réglages.",
                 s.economy.recipes.len()
@@ -558,6 +627,7 @@ impl AddonPanel {
                 format!("Sacs ({})", s.bags.len()),
                 format!("Banque ({})", s.bank.len()),
                 format!("Métiers ({})", s.professions.len()),
+                format!("Talents ({} pts)", s.talents.iter().map(|t| t.points).sum::<u32>()),
                 format!("Réputations ({})", s.reputations.len()),
                 format!("Quêtes ({})", s.quest_log.len()),
                 "Guides".to_string(),
@@ -641,9 +711,10 @@ impl AddonPanel {
                 ui.small("Survolez un objet pour ses détails. Cliquez pour l'ouvrir sur Wowhead.");
             }
             2 => self.bank_tab(ui, s),
-            4 => self.reputations_tab(ui, s),
-            5 => self.quests_tab(ui, s),
-            6 => self.guides_tab(ui, s),
+            4 => self.talents_tab(ui, s),
+            5 => self.reputations_tab(ui, s),
+            6 => self.quests_tab(ui, s),
+            7 => self.guides_tab(ui, s),
             _ => {
                 if s.professions.is_empty() {
                     ui.label("Aucun métier dans ce relevé.");
@@ -696,7 +767,9 @@ impl AddonPanel {
             .fold((0u64, 0u64, 0usize), |(now, max, worn), (n, m)| {
                 (now + n as u64, max + m as u64, worn + usize::from(n * 4 < m))
             });
-        let anything = s.money.is_some()
+        let lockouts = s.running_lockouts(chrono::Utc::now().timestamp());
+        let anything = !lockouts.is_empty()
+            || s.money.is_some()
             || s.xp.is_some()
             || s.position.is_some()
             || !s.currencies.is_empty()
@@ -759,6 +832,19 @@ impl AddonPanel {
                 ui.label(RichText::new(text).color(if worn > 0 || percent < 30 { WORN } else { MUTED }))
                     .on_hover_text(dated("equipment"));
             }
+            // Running lockouts: who is already saved where, until when.
+            for l in &lockouts {
+                let until = chrono::DateTime::from_timestamp(l.reset_at, 0)
+                    .map(|d| d.with_timezone(&chrono::Local).format("%d/%m à %H:%M").to_string())
+                    .unwrap_or_default();
+                let size = if l.players > 0 { format!(" ({} joueurs)", l.players) } else { String::new() };
+                let bosses = if l.bosses > 0 { format!(" · {} / {} boss", l.killed, l.bosses) } else { String::new() };
+                ui.label(
+                    RichText::new(format!("Verrouillé : {}{size}{bosses} · jusqu’au {until}", l.name))
+                        .color(GOLD),
+                )
+                .on_hover_text(dated("lockouts"));
+            }
             if !s.stats.is_empty() {
                 egui::CollapsingHeader::new("Caractéristiques")
                     .id_salt(("stats", &s.guid))
@@ -809,6 +895,107 @@ impl AddonPanel {
                 self.view.item(ui, &item, Vec2::splat(58.));
             }
         });
+    }
+    /// « Tous les personnages du compte » : Polestar keeps an entry per character played.
+    fn draw_alts(&mut self, ui: &mut egui::Ui) {
+        let alts = &self.view.alts;
+        if alts.list.is_empty() {
+            if !alts.error.is_empty() {
+                ui.small(format!("Personnages du compte (Polestar) illisibles : {}", alts.error));
+            }
+            return;
+        }
+        ui.add_space(4.);
+        ui.heading(format!("Tous les personnages du compte ({})", alts.list.len()));
+        ui.label(RichText::new("Lus dans Polestar, qui note chaque personnage joué, même sans l’addon La Taverne. Privé : rien n’est partagé.").color(MUTED));
+        ui.add_space(6.);
+        let known: std::collections::BTreeSet<String> = self
+            .saved
+            .sources
+            .iter()
+            .filter_map(|s| s.snapshot.as_ref())
+            // On Forever the « realm » of the relevé is the surname: « Groki » + « Schlingue ».
+            .flat_map(|s| [format!("{} {}", s.name, s.realm).to_lowercase(), format!("{}-{}", s.name, s.realm).to_lowercase(), s.name.to_lowercase()])
+            .collect();
+        let total: u64 = alts.list.iter().map(|a| a.money).sum();
+        panel().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::Grid::new("account-alts").num_columns(6).spacing([14., 6.]).striped(true).show(ui, |ui| {
+                for h in ["Personnage", "Niveau", "Or", "Repos", "Où", "Dernière fois"] {
+                    ui.label(RichText::new(h).color(MUTED).small());
+                }
+                ui.end_row();
+                for a in &alts.list {
+                    let tracked = known.contains(&a.name.to_lowercase())
+                        || (!a.realm.is_empty() && known.contains(&format!("{}-{}", a.name, a.realm).to_lowercase()));
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(&a.name).color(GOLD));
+                        let class = class_label(&a.class);
+                        let profs: Vec<String> = a.professions.iter().map(|(n, r)| format!("{n} {r}")).collect();
+                        ui.small(if profs.is_empty() { class } else { format!("{class} · {}", profs.join(", ")) });
+                        if !tracked {
+                            ui.small(RichText::new("pas encore relevé par La Taverne").color(MUTED));
+                        }
+                    });
+                    let xp = if a.xp_max > 0 { format!(" ({} %)", a.xp * 100 / a.xp_max) } else { String::new() };
+                    ui.label(format!("{}{xp}", a.level));
+                    ui.label(money(a.money));
+                    ui.label(if a.rested > 0 {
+                        format!("{}{}", thousands(a.rested as i64), if a.resting { " · au repos" } else { "" })
+                    } else if a.resting {
+                        "au repos".into()
+                    } else {
+                        "—".into()
+                    });
+                    ui.label(&a.zone);
+                    ui.label(
+                        chrono::DateTime::from_timestamp(a.seen, 0)
+                            .map(|d| d.with_timezone(&chrono::Local).format("%d/%m à %H:%M").to_string())
+                            .unwrap_or_default(),
+                    );
+                    ui.end_row();
+                }
+            });
+            ui.add_space(4.);
+            ui.small(format!("Or de tous les personnages : {}", money(total)));
+        });
+        ui.add_space(8.);
+    }
+    fn talents_tab(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
+        if s.talents.iter().all(|t| t.points == 0) {
+            ui.label("Aucun talent dans ce relevé. L’addon La Taverne 0.7 lit les talents de WoW Forever : faites /reload ou déconnectez-vous une fois.");
+            return;
+        }
+        let spec = s.spec_name();
+        let trees: Vec<String> = s.talents.iter().map(|t| format!("{} {}", t.name, t.points)).collect();
+        ui.label(RichText::new(trees.join(" / ")).color(GOLD).strong());
+        if let Some(p) = &s.spec {
+            let mut parts = vec![];
+            if let Some(name) = &spec {
+                parts.push(format!("Spécialisation : {name}"));
+            }
+            if let (Some(group), Some(groups)) = (p.group, p.groups) {
+                if groups > 1 {
+                    parts.push(format!("jeu de talents actif : {group} sur {groups}"));
+                }
+            }
+            if !parts.is_empty() {
+                ui.small(parts.join(" · "));
+            }
+        }
+        for tree in s.talents.iter().filter(|t| t.points > 0) {
+            ui.add_space(6.);
+            ui.strong(RichText::new(format!("{} · {} points", tree.name, tree.points)).color(GOLD));
+            for t in &tree.talents {
+                let rank = if t.max_rank > 0 { format!("{} / {}", t.rank, t.max_rank) } else { t.rank.to_string() };
+                let name = if t.name.is_empty() { "Talent".to_string() } else { t.name.clone() };
+                ui.label(format!("    Rangée {} · {name} ({rank})", t.tier));
+            }
+        }
+        if let Some(date) = s.section_date("talents") {
+            ui.add_space(6.);
+            ui.small(format!("Relevés le {date}."));
+        }
     }
     fn reputations_tab(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
         if s.reputations.is_empty() {

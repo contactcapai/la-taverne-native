@@ -87,6 +87,15 @@ function character.on()
     GetDodgeChance = function() return 5.123456 end; GetParryChance = function() return 5 end
     GetBlockChance = function() return 7.5 end; GetShieldBlock = function() return 30 end
     UnitStat = function(_, i) return 50 + i, 60 + i end; UnitHealthMax = function() return 1800 end
+    -- Spec (dual spec at 40) and a raid lockout.
+    C_SpecializationInfo = {GetActiveSpecGroup = function() return 1 end, GetNumSpecGroups = function() return 2 end,
+        IsSpecSelectionEnabled = function() return true end, GetSpecialization = function() return 2 end,
+        GetSpecializationInfo = function(i) return 900 + i, ({"Sacré", "Protection", "Vindicte"})[i] end}
+    GetNumSavedInstances = function() return 2 end
+    GetSavedInstanceInfo = function(i)
+        if i == 1 then return "Repaire d’Onyxia", 77, 3600, 9, true, false, 0, true, 40, "40 joueurs", 1, 1 end
+        return "Ancien verrou", 78, 0, 1, false, false, 0, false, 5, "Normal", 3, 3
+    end
 end
 function character.logout()
     UnitXPMax = function() return 0 end
@@ -106,6 +115,7 @@ function character.logout()
     C_CurrencyInfo = {GetCurrencyListSize = function() return 0 end, GetCurrencyListInfo = function() end}
     UnitArmor = function() return 0, 0 end
     GetMoney = function() return 0 end -- WoW Forever answers 0 at logout.
+    GetNumSavedInstances = function() return 0 end
 end
 character.on()
 -- Blizzard's globals are never written by the addon: a written global is tainted, and the game then
@@ -130,7 +140,8 @@ assert(LaTaverneExport:find('Métier 5', 1, true), 'nil profession slots must no
 assert(LaTaverneExport:find('"count":7', 1, true))
 assert(reloads == 0)
 assert(LaTaverneExport:find('"warnings":[]', 1, true), 'empty lists must stay JSON arrays')
-assert(LaTaverneExport:find('"addonVersion":"0.6.2"', 1, true))
+assert(LaTaverneExport:find('"addonVersion":"0.7.0"', 1, true))
+assert(LaTaverneExport:find('"classFile":"WARLOCK"', 1, true) and LaTaverneExport:find('"raceFile":', 1, true), 'language-independent class token')
 assert(LaTaverneExport:find('Durotar Supply and Logistics', 1, true) and LaTaverneExport:find('Faveur marchande', 1, true))
 local valid = LaTaverneExport
 combat = true
@@ -361,6 +372,46 @@ assert(reps[2587].standing == 5 and reps[2587].value == 4200 and reps[2587].max 
 assert(reps[2600] and reps[2600].category == 'Forever' and reps[76].category == 'Horde', 'a header with its own reputation names its category')
 assert(#s.spells == 2 and s.spells[1].id == 201 and s.spells[2].rank == 'Rang 2', 'spells read through C_SpellBook, future ones left out')
 assert(not LaTaverneExport:find('réputations, ', 1, true) and not LaTaverneExport:find('sorts.', 1, true), 'no missing API reported for them')
+-- Forever talents: the talent tabs answer with no points, the tree is in C_Traits (spec columns = node groups).
+local legacyTabs = {GetTalentTabInfo, GetTalentInfo}
+GetTalentTabInfo = function(tab) return ({"Sacré", "Protection", "Vindicte"})[tab], "icon", 0, "file" end
+GetTalentInfo = function() return "Talent", "icon", 1, 1, 0, 5 end
+local nodes = {
+    [11] = {ID = 11, posX = 100, posY = 100, ranksPurchased = 5, maxRanks = 5, groupIDs = {2}, entryIDs = {111}},
+    [12] = {ID = 12, posX = 400, posY = 700, ranksPurchased = 1, maxRanks = 1, groupIDs = {2}, entryIDs = {112}},
+    [13] = {ID = 13, posX = 100, posY = 100, ranksPurchased = 0, maxRanks = 3, groupIDs = {1}, entryIDs = {113}},
+    [14] = {ID = 14, posX = 700, posY = 100, ranksPurchased = 2, maxRanks = 2, groupIDs = {1}, entryIDs = {114}, isVisible = false},
+}
+C_ClassTalents = {GetActiveConfigID = function() return 55 end}
+C_SpecializationInfo.GetCombatConfigIDForSpecGroup = function() return 42 end
+C_Traits = {GetConfigInfo = function(id) assert(id == 42, "the active spec group config first"); return {treeIDs = {7}} end,
+    GetGroupDisplayInfoByTreeID = function() return {{groupID = 2, orderIndex = 2, displayName = "Protection"},
+        {groupID = 1, orderIndex = 1, displayName = "Sacré"}} end,
+    GetTreeNodes = function() return {11, 12, 13, 14} end,
+    GetNodeInfo = function(_, id) return nodes[id] end,
+    GetEntryInfo = function(_, e) return {definitionID = e} end,
+    GetDefinitionInfo = function(d) return {spellID = d + 1000} end}
+C_Spell = {GetSpellName = function(id) return "Sort " .. id end}
+now = now + 60
+SlashCmdList.LATAVERNE("releve")
+s = LaTaverneAPI.snapshot
+assert(#s.talents == 2 and s.talents[1].name == "Sacré" and s.talents[1].points == 0, "groups in display order, hidden node left out")
+local prot = s.talents[2]
+assert(prot.name == "Protection" and prot.points == 6 and #prot.talents == 2, "points summed per spec column")
+assert(prot.talents[1].tier == 1 and prot.talents[1].column == 1 and prot.talents[1].rank == 5 and prot.talents[1].name == "Sort 1111",
+    "talent position and name from its spell")
+assert(prot.talents[2].tier == 2 and prot.talents[2].column == 2, "rows and columns from the node grid")
+assert(s.spec.index == 2 and s.spec.name == "Protection" and s.spec.group == 1 and s.spec.groups == 2, "primary spec and dual spec")
+assert(#s.lockouts == 1 and s.lockouts[1].name == "Repaire d’Onyxia" and s.lockouts[1].players == 40
+    and s.lockouts[1].resetAt == now + 3600 and s.lockouts[1].raid == true, "running lockouts only, with their end date")
+assert(not LaTaverneExport:find("talents.", 1, true), "talents no longer reported missing")
+GetTalentTabInfo, GetTalentInfo = legacyTabs[1], legacyTabs[2]
+C_Traits, C_ClassTalents, C_Spell = nil, nil, nil
+C_SpecializationInfo.GetCombatConfigIDForSpecGroup = nil
+-- At logout the lockouts answer empty: the running ones are kept.
+loggingOut(); logoutOnly()
+assert(#LaTaverneAPI.snapshot.lockouts == 1, "lockouts kept at logout")
+character.on()
 GetNumFactions, GetFactionInfo, GetNumSpellTabs, GetSpellTabInfo, GetSpellBookItemInfo = classic[1], classic[2], classic[3], classic[4], classic[5]
 C_Reputation, C_SpellBook, Enum = nil, nil, nil
 DEFAULT_CHAT_FRAME = {AddMessage = function() end}

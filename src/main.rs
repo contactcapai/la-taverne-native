@@ -3,6 +3,7 @@ mod addon;
 mod addon_discovery;
 mod addon_install;
 mod adventures;
+mod alts;
 mod atelier_style;
 mod auctionator;
 mod audio;
@@ -763,6 +764,7 @@ impl App {
             let panel = &self.addon_panel;
             self.group.tick(|| panel.group_choice());
             self.addon_panel.observe_group_mine(self.group.mine());
+            self.addon_panel.observe_group(&self.group.group, self.group.revision);
             self.craft_panel.group_artisans = self.group.artisans();
             // Who is already there, as long as the player has not joined.
             self.presence.tick(

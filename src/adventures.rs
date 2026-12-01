@@ -3,6 +3,52 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{io::Read, path::Path};
 pub const ROLES: [&str; 3] = ["Tank", "Soigneur", "DPS"];
+/// Group sizes of WoW Forever: dungeons (5), Barrow Deeps (10), Hyjal (20), Onyxia (40).
+pub const SIZES: [u32; 4] = [5, 10, 20, 40];
+/// Sign-up status: counted in the roles (« yes »), « maybe », or substitute (« bench »).
+pub const STATUSES: [&str; 3] = ["yes", "maybe", "bench"];
+/// Extra places for « maybe » and substitutes, beyond the group size.
+pub const EXTRA: usize = 15;
+/// The feature a client announces (`features` in its request) when it understands group sizes
+/// and statuses; without it, the server sends the older view (see `Calendar::legacy_view`).
+pub const FEATURE: &str = "groupes";
+/// Tanks, healers, damage dealers of a group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Caps {
+    pub tank: u32,
+    pub heal: u32,
+    pub dps: u32,
+}
+impl Caps {
+    /// Usual composition of a group of that size.
+    pub fn default_for(size: u32) -> Self {
+        match size {
+            10 => Caps { tank: 2, heal: 3, dps: 5 },
+            20 => Caps { tank: 3, heal: 5, dps: 12 },
+            40 => Caps { tank: 5, heal: 10, dps: 25 },
+            _ => Caps { tank: 1, heal: 1, dps: 3 },
+        }
+    }
+    pub fn of(&self, role: &str) -> u32 {
+        match role {
+            "Tank" => self.tank,
+            "Soigneur" => self.heal,
+            _ => self.dps,
+        }
+    }
+    pub fn total(&self) -> u32 {
+        self.tank + self.heal + self.dps
+    }
+}
+fn five() -> u32 {
+    5
+}
+fn yes() -> String {
+    "yes".into()
+}
+fn is_yes(s: &str) -> bool {
+    s == "yes"
+}
 /// Reminder thresholds before an outing, in seconds: one hour, then a quarter of an hour.
 pub const REMINDERS: [i64; 2] = [3600, 900];
 #[derive(Clone, Debug, PartialEq)]
@@ -28,6 +74,21 @@ pub struct Outing {
     pub notes: String,
     pub cancelled: bool,
     pub signups: Vec<Signup>,
+    /// Group size (5 when absent: outings made before 0.8).
+    #[serde(default = "five")]
+    pub size: u32,
+    /// Role caps; the usual composition of the size when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caps: Option<Caps>,
+}
+impl Outing {
+    pub fn caps(&self) -> Caps {
+        self.caps.unwrap_or_else(|| Caps::default_for(self.size))
+    }
+    /// Sign-ups counted in the roles (« yes »).
+    pub fn confirmed(&self) -> impl Iterator<Item = &Signup> {
+        self.signups.iter().filter(|s| is_yes(&s.status))
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Signup {
@@ -37,6 +98,12 @@ pub struct Signup {
     pub guid: String,
     pub role: String,
     pub level: u32,
+    /// « yes » (counted), « maybe » or « bench » (substitute). « yes » when absent.
+    #[serde(default = "yes", skip_serializing_if = "is_yes_ref")]
+    pub status: String,
+}
+fn is_yes_ref(s: &String) -> bool {
+    is_yes(s)
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -46,6 +113,11 @@ pub enum Action {
         dungeon: String,
         starts: i64,
         notes: String,
+        /// 0.8: group size and role caps (5 and its usual composition when absent).
+        #[serde(default)]
+        size: Option<u32>,
+        #[serde(default)]
+        caps: Option<Caps>,
     },
     Join {
         id: String,
@@ -54,6 +126,9 @@ pub enum Action {
         guid: String,
         level: u32,
         role: String,
+        /// 0.8: « yes », « maybe » or « bench » (« yes » when absent).
+        #[serde(default)]
+        status: Option<String>,
     },
     Leave {
         id: String,
@@ -84,7 +159,9 @@ impl Calendar {
                     || e.starts < 1_000_000_000
                     || e.notes.len() > 1200
                     || e.notes.chars().any(char::is_control)
-                    || e.signups.len() > 5
+                    || !SIZES.contains(&e.size)
+                    || e.caps().total() != e.size
+                    || e.signups.len() > e.size as usize + EXTRA
                     || e.signups.iter().any(|s| {
                         !text(&s.actor, 64)
                             || !text(&s.player, 160)
@@ -93,6 +170,7 @@ impl Calendar {
                             || s.level == 0
                             || s.level > 999
                             || !ROLES.contains(&s.role.as_str())
+                            || !STATUSES.contains(&s.status.as_str())
                     })
                     || e.signups
                         .iter()
@@ -101,8 +179,7 @@ impl Calendar {
                         .len()
                         != e.signups.len()
                     || ROLES.iter().any(|role| {
-                        e.signups.iter().filter(|s| s.role == *role).count()
-                            > if *role == "DPS" { 3 } else { 1 }
+                        e.confirmed().filter(|s| s.role == *role).count() > e.caps().of(role) as usize
                     })
             })
         {
@@ -128,7 +205,17 @@ impl Calendar {
                 dungeon,
                 starts,
                 notes,
+                size,
+                caps,
             } => {
+                let size = size.unwrap_or(5);
+                if !SIZES.contains(&size) {
+                    return Err("Taille de groupe inconnue (5, 10, 20 ou 40).".into());
+                }
+                let caps = caps.filter(|c| *c != Caps::default_for(size));
+                if caps.is_some_and(|c| c.total() != size || c.tank + c.heal == 0) {
+                    return Err(format!("Les rôles doivent faire {size} places en tout, avec au moins un tank ou un soigneur."));
+                }
                 if starts <= now || starts > now + 366 * 86400 {
                     return Err("Choisissez une date future dans les douze prochains mois.".into());
                 }
@@ -145,6 +232,8 @@ impl Calendar {
                     notes,
                     cancelled: false,
                     signups: vec![],
+                    size,
+                    caps,
                 });
             }
             other => {
@@ -174,15 +263,24 @@ impl Calendar {
                         guid,
                         level,
                         role,
+                        status,
                         ..
                     } => {
                         if !ROLES.contains(&role.as_str()) {
                             return Err("Rôle inconnu".into());
                         }
+                        let status = status.unwrap_or_else(yes);
+                        if !STATUSES.contains(&status.as_str()) {
+                            return Err("Statut d’inscription inconnu".into());
+                        }
                         e.signups.retain(|s| s.actor != actor);
-                        let cap = if role == "DPS" { 3 } else { 1 };
-                        if e.signups.iter().filter(|s| s.role == role).count() >= cap {
-                            return Err("Ce rôle est complet. Choisissez un autre rôle.".into());
+                        if is_yes(&status)
+                            && e.confirmed().filter(|s| s.role == role).count() >= e.caps().of(&role) as usize
+                        {
+                            return Err("Ce rôle est complet. Choisissez un autre rôle, ou inscrivez-vous comme remplaçant.".into());
+                        }
+                        if e.signups.len() >= e.size as usize + EXTRA {
+                            return Err("Cette sortie n’a plus de place, même en remplaçant.".into());
                         }
                         e.signups.push(Signup {
                             actor,
@@ -191,6 +289,7 @@ impl Calendar {
                             guid,
                             level,
                             role,
+                            status,
                         });
                     }
                     Action::Leave { .. } => e.signups.retain(|s| s.actor != actor),
@@ -209,6 +308,19 @@ impl Calendar {
         next.validate()?;
         *self = next;
         Ok(())
+    }
+    /// What an older client can read: its validation knows only groups of 5 (1 tank, 1 healer,
+    /// 3 DPS) with every sign-up counted. Larger outings are left out (it shows them after its
+    /// update) and « maybe » or substitute sign-ups are not sent.
+    pub fn legacy_view(&self) -> Calendar {
+        Calendar {
+            events: self
+                .events
+                .iter()
+                .filter(|e| e.size == 5 && e.caps() == Caps::default_for(5))
+                .map(|e| Outing { signups: e.confirmed().cloned().collect(), ..e.clone() })
+                .collect(),
+        }
     }
     /// Reminders now due for `actor` (organizer or signed up). Each threshold fires once per
     /// outing; when several are already passed (application started late), one reminder is
@@ -287,6 +399,8 @@ mod tests {
                 dungeon: "Test".into(),
                 starts: now + 3600,
                 notes: String::new(),
+                size: None,
+                caps: None,
             },
             now,
         )
@@ -299,6 +413,7 @@ mod tests {
             guid: "Player-1".into(),
             level: 28,
             role: role.into(),
+            status: None,
         };
         c.apply(&a, "Brice", join(1, "Tank"), now).unwrap();
         // A friend who still sees revision 1 joins another role: no false conflict.
@@ -337,6 +452,69 @@ mod tests {
         assert!(c.apply(&b, "Ami", join(revision + 1, "DPS"), now).is_err());
     }
     #[test]
+    fn raids_have_their_size_caps_maybe_and_substitutes() {
+        let mut c = Calendar::default();
+        let now = 1_800_000_000;
+        let org = uuid::Uuid::new_v4().to_string();
+        let create = |size, caps| Action::Create {
+            dungeon: "Repaire d’Onyxia".into(),
+            starts: now + 3600,
+            notes: String::new(),
+            size,
+            caps,
+        };
+        assert!(c.apply(&org, "Brice", create(Some(7), None), now).is_err(), "unknown size");
+        let wrong = Caps { tank: 2, heal: 2, dps: 2 };
+        assert!(c.apply(&org, "Brice", create(Some(10), Some(wrong)), now).is_err(), "caps must fill the group");
+        let custom = Caps { tank: 1, heal: 3, dps: 6 };
+        c.apply(&org, "Brice", create(Some(10), Some(custom)), now).unwrap();
+        c.apply(&org, "Brice", create(Some(40), Some(Caps::default_for(40))), now).unwrap();
+        let (ten, forty) = (c.events[0].id.clone(), c.events[1].id.clone());
+        assert_eq!(c.events[0].caps(), custom);
+        assert_eq!(c.events[1].caps, None, "the usual composition is not stored");
+        let join = |id: &str, role: &str, status: Option<&str>| Action::Join {
+            id: id.into(),
+            revision: 1,
+            character: "Reroll".into(),
+            guid: "Player-1".into(),
+            level: 41,
+            role: role.into(),
+            status: status.map(String::from),
+        };
+        let players: Vec<String> = (0..40).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        // The single tank place of the custom 10, then substitutes and « maybe » beyond it.
+        c.apply(&players[0], "A", join(&ten, "Tank", None), now).unwrap();
+        assert!(c.apply(&players[1], "B", join(&ten, "Tank", None), now).is_err(), "tank full");
+        c.apply(&players[1], "B", join(&ten, "Tank", Some("bench")), now).unwrap();
+        c.apply(&players[2], "C", join(&ten, "DPS", Some("maybe")), now).unwrap();
+        assert!(c.apply(&players[3], "D", join(&ten, "DPS", Some("parfois")), now).is_err());
+        let e = &c.events[0];
+        assert_eq!((e.signups.len(), e.confirmed().count()), (3, 1));
+        // 25 DPS fit in the 40, the 26th does not.
+        for p in &players[..25] {
+            c.apply(p, "X", join(&forty, "DPS", None), now).unwrap();
+        }
+        assert!(c.apply(&players[25], "Y", join(&forty, "DPS", None), now).is_err());
+        c.validate().unwrap();
+        // An older client sees the outings of 5 only, with counted sign-ups only.
+        c.apply(&org, "Brice", create(None, None), now).unwrap();
+        let five = c.events.iter().find(|e| e.size == 5).unwrap().id.clone();
+        c.apply(&players[0], "A", join(&five, "Tank", None), now).unwrap();
+        c.apply(&players[1], "B", join(&five, "Tank", Some("bench")), now).unwrap();
+        let old = c.legacy_view();
+        assert_eq!(old.events.len(), 1);
+        assert_eq!(old.events[0].signups.len(), 1);
+        // … and its JSON has no new field an older client would reject or count.
+        let text = serde_json::to_string(&old).unwrap();
+        assert!(!text.contains("status") && !text.contains("caps"), "{text}");
+        old.validate().unwrap();
+        // A calendar saved before 0.8 (no size, no status) still loads.
+        let before = r#"{"events":[{"id":"x","revision":1,"owner":"o","organizer":"Brice","dungeon":"Test","starts":1800003600,"notes":"","cancelled":false,"signups":[{"actor":"a","player":"A","character":"C","guid":"G","role":"Tank","level":20}]}]}"#;
+        let loaded: Calendar = serde_json::from_str(before).unwrap();
+        loaded.validate().unwrap();
+        assert_eq!((loaded.events[0].size, loaded.events[0].signups[0].status.as_str()), (5, "yes"));
+    }
+    #[test]
     fn reminders_fire_once_per_threshold_for_participants_only() {
         let mut c = Calendar::default();
         let a = uuid::Uuid::new_v4().to_string();
@@ -347,6 +525,8 @@ mod tests {
             dungeon: "Test".into(),
             starts,
             notes: String::new(),
+            size: None,
+            caps: None,
         };
         c.apply(&a, "Brice", create(now + 2 * 3600), now).unwrap();
         let id = c.events[0].id.clone();
@@ -360,6 +540,7 @@ mod tests {
                 guid: "Player-1".into(),
                 level: 28,
                 role: "DPS".into(),
+                status: None,
             },
             now,
         )
