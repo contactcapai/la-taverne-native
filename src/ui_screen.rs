@@ -404,7 +404,7 @@ impl App {
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, [0., 0.])
             .show(ctx, |ui| {
-                ui.set_width(420.);
+                ui.set_width(480.);
                 ui.label("Que voulez-vous montrer aux compagnons du salon ?");
                 ui.small(RichText::new("Tout le salon peut regarder.").color(MUTED));
                 ui.add_space(6.);
@@ -437,22 +437,47 @@ impl App {
                         (screen::Kind::Screen, "Écrans"),
                         (screen::Kind::Window, "Fenêtres"),
                     ] {
-                        let targets: Vec<_> = self
+                        let mut targets: Vec<_> = self
                             .screen_ui
                             .targets
                             .iter()
                             .filter(|t| t.kind == kind)
+                            // Helper windows of other applications: nothing to show in them.
+                            .filter(|t| kind == screen::Kind::Screen || !t.title.ends_with("-siw"))
                             .collect();
                         if targets.is_empty() {
                             continue;
                         }
+                        if kind == screen::Kind::Window {
+                            targets.sort_by_key(|t| window_label(&t.title).0.to_lowercase());
+                        }
                         ui.strong(heading);
                         for target in targets {
+                            // The application first: a browser's title starts with its tab.
+                            let (app, detail) = match kind {
+                                screen::Kind::Screen => (target.title.as_str(), ""),
+                                screen::Kind::Window => window_label(&target.title),
+                            };
+                            let mut label = egui::text::LayoutJob::default();
+                            let font = egui::TextStyle::Button.resolve(ui.style());
+                            label.append(
+                                app,
+                                0.,
+                                egui::TextFormat::simple(font.clone(), crate::ui_theme::pal::TEXT),
+                            );
+                            if !detail.is_empty() {
+                                label.append(
+                                    &format!("  ·  {detail}"),
+                                    0.,
+                                    egui::TextFormat::simple(font, MUTED),
+                                );
+                            }
                             if ui
                                 .add_sized(
                                     [ui.available_width(), 28.],
-                                    egui::Button::new(&target.title).truncate(),
+                                    egui::Button::new(label).truncate(),
                                 )
+                                .on_hover_text(&target.title)
                                 .clicked()
                             {
                                 chosen = Some(target.clone());
@@ -472,5 +497,45 @@ impl App {
         if !open {
             self.screen_ui.picker = false;
         }
+    }
+}
+
+/// A window title as (application, rest). Most applications end their title with their own
+/// name (« page - Google Chrome », « salon - Discord »): the picker shows that name first.
+fn window_label(title: &str) -> (&str, &str) {
+    let cut = [" - ", " – ", " — "]
+        .iter()
+        .filter_map(|separator| title.rfind(separator).map(|at| (at, separator.len())))
+        .max_by_key(|(at, _)| *at);
+    match cut {
+        Some((at, width)) => {
+            let app = title[at + width..].trim();
+            let detail = title[..at].trim();
+            if app.is_empty() || detail.is_empty() || app.chars().count() > 40 {
+                (title, "")
+            } else {
+                (app, detail)
+            }
+        }
+        None => (title, ""),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::window_label;
+    #[test]
+    fn the_application_name_comes_first_in_the_share_picker() {
+        assert_eq!(
+            window_label("(878) Vérino - YouTube - Google Chrome"),
+            ("Google Chrome", "(878) Vérino - YouTube")
+        );
+        assert_eq!(
+            window_label("#la-taverne | Esport Des Sacres - Discord"),
+            ("Discord", "#la-taverne | Esport Des Sacres")
+        );
+        assert_eq!(window_label("Claude"), ("Claude", ""));
+        assert_eq!(window_label("Notes — Bloc-notes"), ("Bloc-notes", "Notes"));
+        assert_eq!(window_label(" - "), (" - ", ""));
     }
 }

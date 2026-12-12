@@ -18,7 +18,8 @@ Dernière mise à jour : 12 décembre 2026.
 | 0.6.0 | mémoire du groupe | `main` | déployé | **publiée** (dernière version distribuée) |
 | 0.7.0 | partage d'écran, présence dans les salons | PR contactcapai/la-taverne-native#1, ouverte | déployé (`native-20261129-r1`) | publiée dans la 0.8.0 (12/12) |
 | 0.8.0 | Grimoire (empilé sur la 0.7) | PR contactcapai/la-taverne-native#2, ouverte | déployé (`native-20261130-r3`, puis Codex `native-20261201-r1`) | publiée le 12 décembre 2026, compilée et signée sur le PC fixe ; l'exe n'a pas été lancé avant publication |
-| 1.0.0 | refonte de l'interface « Le Feu de camp » ([NOUVEAUTES-1.0.0.md](NOUVEAUTES-1.0.0.md)) | `feature/1.0.0-feu-de-camp` | inchangé | **publiée le 12 décembre 2026** (dernière version distribuée) ; vérifiée sur captures, pas essayée à la souris avant publication |
+| 1.0.0 | refonte de l'interface « Le Feu de camp » ([NOUVEAUTES-1.0.0.md](NOUVEAUTES-1.0.0.md)) | `feature/1.0.0-feu-de-camp` | inchangé | publiée le 12 décembre 2026 ; vérifiée sur captures, pas essayée à la souris avant publication |
+| 1.0.1 | sélecteur de partage d'écran : nom de l'application en premier ([NOUVEAUTES-1.0.1.md](NOUVEAUTES-1.0.1.md)) | `feature/1.0.0-feu-de-camp` | inchangé | **publiée le 12 décembre 2026** (dernière version distribuée) ; sélecteur non vu à l'écran avant publication |
 | Addon 0.6.2 | relevé complet | dans la 0.8 | — | pas publié ; 0.6.1 essayée en jeu, 0.6.2 seulement testée hors jeu |
 | Taverne web | La Taverne dans un navigateur | branche `docs/cadrage-taverne-web` | — | cadré seulement |
 
