@@ -69,20 +69,20 @@ impl App {
     }
     /// In the room's action bar.
     pub(crate) fn draw_screen_button(&mut self, ui: &mut egui::Ui) {
+        use crate::ui_theme::{round_button, Glyph, Tone};
         if screen::status().wanted.is_some() {
-            if ui
-                .button(RichText::new("■ Arrêter le partage").color(LIVE))
-                .on_hover_text("Vos compagnons ne verront plus votre écran.")
+            if round_button(ui, Glyph::Screen, "Arrêter le partage", Tone::On, 48.)
+                .on_hover_text("Arrêter le partage : vos compagnons ne verront plus votre écran.")
                 .clicked()
             {
                 screen::stop();
             }
         } else if ui
-            .add_enabled(
-                self.network.is_some() && !self.reconnecting,
-                egui::Button::new("Partager mon écran"),
-            )
-            .on_hover_text("Montrer un écran ou une fenêtre aux compagnons du salon.")
+            .add_enabled_ui(self.network.is_some() && !self.reconnecting, |ui| {
+                round_button(ui, Glyph::Screen, "Partager mon écran", Tone::Plain, 48.)
+            })
+            .inner
+            .on_hover_text("Partager mon écran : montrer un écran ou une fenêtre aux compagnons.")
             .on_disabled_hover_text("Rejoignez d’abord un salon.")
             .clicked()
         {
@@ -119,6 +119,10 @@ impl App {
         for identity in &status.remotes {
             let name = self.screen_name(identity);
             let watching = self.screen_watching(identity);
+            // Shown in the scene already, with its own way back.
+            if watching && !self.screen_ui.detached {
+                continue;
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(LIVE, "●");
                 ui.label(format!("{name} partage son écran."));
@@ -241,7 +245,7 @@ impl App {
             let area = ui.available_size().max(egui::vec2(480., 270.));
             let (rect, _) = ui.allocate_exact_size(area, egui::Sense::hover());
             ui.painter()
-                .rect_filled(rect, 6., egui::Color32::from_rgb(6, 14, 16));
+                .rect_filled(rect, 6., egui::Color32::from_rgb(17, 12, 10));
             match &texture {
                 Some(texture) => {
                     let size = texture.size_vec2();
@@ -280,23 +284,113 @@ impl App {
                     }
                 },
             );
-        } else {
-            egui::Window::new(&title)
-                .id(egui::Id::new("taverne-screen-viewer"))
-                .open(&mut open)
-                .resizable(true)
-                .default_size([880., 560.])
-                .min_size([500., 330.])
-                .pivot(egui::Align2::CENTER_CENTER)
-                .default_pos(ctx.screen_rect().center())
-                .show(ctx, |ui| content(ui, &mut detach, &mut sound));
         }
+        // Not detached: the scene of the room shows it, see `draw_screen_stage`.
         self.screen_ui.detached = detach;
         (self.screen_ui.volume, self.screen_ui.muted) = sound;
         if !open {
             self.screen_ui.viewer = false;
             self.screen_ui.detached = false;
         }
+    }
+    /// The watched screen takes the scene, the companions shrink to a row under it.
+    /// Returns false when nothing is watched here, so the scene shows the companions.
+    pub(crate) fn draw_screen_stage(&mut self, ui: &mut egui::Ui) -> bool {
+        let status = screen::status();
+        let Some(current) = self.screen_ui.selected.clone().filter(|who| {
+            self.screen_ui.viewer && !self.screen_ui.detached && status.remotes.contains(who)
+        }) else {
+            return false;
+        };
+        let name = self.screen_name(&current);
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(LIVE, "● EN DIRECT");
+            ui.label(
+                RichText::new(format!("{name} partage son écran"))
+                    .font(crate::ui_theme::fantasy_font(17.))
+                    .color(GOLD),
+            );
+            if ui
+                .button("Revenir au feu")
+                .on_hover_text("Masquer cet écran et retrouver les compagnons.")
+                .clicked()
+            {
+                self.screen_ui.viewer = false;
+            }
+            if ui
+                .button("Fenêtre séparée")
+                .on_hover_text("Pratique pour un second écran ou le plein écran.")
+                .clicked()
+            {
+                self.screen_ui.detached = true;
+            }
+            if status.sounds.contains(&current) {
+                ui.spacing_mut().slider_width = 64.;
+                let mut percent = if self.screen_ui.muted {
+                    0.
+                } else {
+                    self.screen_ui.volume * 100.
+                };
+                ui.label("Son");
+                if ui
+                    .add(
+                        egui::Slider::new(&mut percent, 0.0..=150.0)
+                            .suffix(" %")
+                            .fixed_decimals(0),
+                    )
+                    .on_hover_text("Volume du son de cet écran, chez vous seulement.")
+                    .changed()
+                {
+                    self.screen_ui.volume = (percent / 100.).clamp(0., 1.5);
+                    self.screen_ui.muted = percent < 0.5;
+                }
+            } else {
+                ui.label(RichText::new("Partage sans le son").color(MUTED));
+            }
+        });
+        let rest = ui.available_rect_before_wrap();
+        let view = egui::Rect::from_min_max(
+            rest.min,
+            egui::pos2(rest.right(), (rest.bottom() - 100.).max(rest.top() + 80.)),
+        );
+        ui.painter()
+            .rect_filled(view, 10., egui::Color32::from_rgb(17, 12, 10));
+        ui.painter().rect_stroke(
+            view,
+            10.,
+            egui::Stroke::new(1., crate::ui_theme::pal::LINE),
+            egui::StrokeKind::Inside,
+        );
+        match &self.screen_ui.texture {
+            Some(texture) => {
+                let size = texture.size_vec2();
+                let room = view.shrink(2.);
+                let scale = (room.width() / size.x).min(room.height() / size.y);
+                ui.painter().image(
+                    texture.id(),
+                    egui::Rect::from_center_size(room.center(), size * scale),
+                    egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)),
+                    egui::Color32::WHITE,
+                );
+            }
+            None => {
+                ui.painter().text(
+                    view.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "En attente de l’image…",
+                    egui::FontId::proportional(16.),
+                    MUTED,
+                );
+            }
+        }
+        let below = egui::Rect::from_min_max(egui::pos2(rest.left(), view.bottom() + 8.), rest.max);
+        let mut row = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(below)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        self.draw_native_roster(&mut row, true);
+        true
     }
     fn draw_screen_picker(&mut self, ctx: &egui::Context) {
         if !self.screen_ui.picker {

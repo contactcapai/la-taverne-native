@@ -43,6 +43,7 @@ mod ui_friend;
 mod ui_jukebox;
 mod ui_room;
 mod ui_screen;
+mod ui_shell;
 mod ui_roster;
 mod ui_splash;
 mod ui_theme;
@@ -60,8 +61,8 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
-const GOLD: Color32 = Color32::from_rgb(237, 189, 119);
-const MUTED: Color32 = Color32::from_rgb(155, 178, 174);
+const GOLD: Color32 = ui_theme::pal::GOLD;
+const MUTED: Color32 = ui_theme::pal::MUTED;
 #[derive(Clone)]
 struct CharacterLoadContext {
     section: String,
@@ -1833,323 +1834,56 @@ impl eframe::App for App {
                 ui.add_space(6.);
             });
         }
-        egui::TopBottomPanel::top("header")
-            .exact_height(70.)
-            .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.add(egui::Image::new((
-                        self.textures["tavern-emblem"].id(),
-                        egui::vec2(52., 52.),
-                    )));
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("LA TAVERNE")
-                                .font(ui_theme::fantasy_font(20.))
-                                .color(GOLD),
-                        );
-                        if self.window == "craft" {
-                            if ui.small_button("← Retour au salon").clicked() {
-                                self.window.clear();
-                            }
-                        } else {
-                            ui.label(RichText::new("VOTRE FEU DE CAMP").size(10.).color(MUTED));
-                        }
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        for (name, title) in [
-                            ("connection", "Réglages"),
-                            ("companions", "Compagnons"),
-                            ("craft", "Atelier"),
-                            ("jukebox", "Jukebox"),
-                        ] {
-                            if ui_theme::navigation_button(
-                                ui,
-                                name,
-                                title,
-                                self.window == name,
-                                self.textures[name].id(),
-                            )
-                            .clicked()
-                            {
-                                self.window = name.into();
-                            }
-                        }
-                    });
-                });
-            });
-        egui::TopBottomPanel::bottom("controls")
-            .min_height(84.)
-            .show(ctx, |ui| {
-                ui.add_space(8.);
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.colored_label(
-                            GOLD,
-                            if self.muted {
-                                "Micro coupé"
-                            } else if self.mic_active {
-                                "Micro actif"
-                            } else {
-                                "Micro inactif"
-                            },
-                        );
-                        ui.label(&self.status);
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.network.is_some() {
-                            if ui_theme::control_button(
-                                ui,
-                                "Quitter le salon",
-                                self.textures["room-entry"].id(),
-                                false,
-                                true,
-                            )
-                            .clicked()
-                            {
-                                self.leave();
-                            }
-                        } else if ui
-                            .add_enabled_ui(self.connecting.is_none(), |ui| {
-                                ui_theme::control_button(
-                                    ui,
-                                    if self.connecting.is_some() {
-                                        "Connexion…"
-                                    } else if self.rejoin.is_some() {
-                                        "Arrêter les tentatives"
-                                    } else {
-                                        "Entrer dans le salon"
-                                    },
-                                    self.textures["room-entry"].id(),
-                                    false,
-                                    true,
-                                )
-                            })
-                            .inner
-                            .clicked()
-                        {
-                            if self.rejoin.is_some() {
-                                self.leave();
-                            } else {
-                                self.connect();
-                            }
-                        }
-                        if ui_theme::control_button(
-                            ui,
-                            if self.deafened {
-                                "Réactiver l’écoute"
-                            } else {
-                                "Couper l’écoute"
-                            },
-                            self.textures["listening"].id(),
-                            self.deafened,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            self.deafened = !self.deafened;
-                        }
-                        if ui_theme::control_button(
-                            ui,
-                            if self.muted {
-                                "Réactiver le micro"
-                            } else {
-                                "Couper le micro"
-                            },
-                            self.textures["microphone"].id(),
-                            self.muted,
-                            false,
-                        )
-                        .on_hover_text(self.mic_hotkey.hint())
-                        .clicked()
-                        {
-                            self.audio.mute_control().toggle();
-                            self.sync_mute();
-                        }
-                    });
-                });
-            });
-        if self.window != "craft" {
-            egui::SidePanel::left("rooms")
-                .exact_width(216.)
+        self.draw_top_bar(ctx);
+        self.draw_action_bar(ctx);
+        if self.window == "craft" {
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(ui_theme::pal::BG)
+                        .inner_margin(egui::Margin::symmetric(22, 14)),
+                )
                 .show(ctx, |ui| {
-                    ui.add_space(20.);
-                    ui.colored_label(MUTED, "LES SALONS");
-                    for (room, title, caption) in [
-                        ("taverne", "La Taverne", "Autour du feu"),
-                        ("donjon", "Le Donjon", "Prêts pour l’aventure"),
-                    ] {
-                        ui.add_space(10.);
-                        if ui
-                            .add_sized(
-                                [190., 66.],
-                                egui::Button::image_and_text(
-                                    egui::Image::new((
-                                        self.textures[room].id(),
-                                        egui::vec2(42., 42.),
-                                    ))
-                                    .corner_radius(6),
-                                    RichText::new(format!("{title}\n{caption}")).size(14.),
-                                )
-                                .selected(self.data.settings.room == room),
-                            )
-                            .clicked()
-                        {
-                            self.switch_room(room);
+                if self.updates.has_update() {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(GOLD, &self.updates.message);
+                        if ui.button("Ouvrir la mise à jour").clicked() {
+                            self.window = "connection".into();
                         }
+                    });
+                }
+                // Same readable measure as the notebook on a very wide window.
+                let mut area = ui.available_rect_before_wrap();
+                if area.width() > 1560. {
+                    area = area.shrink2(egui::vec2((area.width() - 1560.) / 2., 0.));
+                }
+                let mut page = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(area)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                self.draw_workshop(&mut page);
+            });
+        } else if self.is_book() {
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(ui_theme::pal::BG)
+                        .inner_margin(egui::Margin::symmetric(22, 14)),
+                )
+                .show(ctx, |ui| self.draw_book(ui));
+        } else {
+            self.draw_fil_panel(ctx);
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(ui_theme::pal::BG))
+                .show(ctx, |ui| {
+                    if self.is_page() {
+                        self.draw_page(ui);
+                    } else {
+                        self.draw_room_content(ui);
                     }
-                    ui.add_space(25.);
-                    for (name, title) in [
-                        ("voice", "Ma voix"),
-                        ("ambience", "Ambiances"),
-                        ("profile", "Mon profil"),
-                        ("character", "Mon personnage"),
-                    ] {
-                        if ui_theme::navigation_button(
-                            ui,
-                            name,
-                            title,
-                            self.window == name,
-                            self.textures[name].id(),
-                        )
-                        .clicked()
-                        {
-                            if name == "character" {
-                                self.selected_card = self.data.roster.selected().cloned();
-                                self.extras_value = None;
-                                if let Some(card) = &self.selected_card {
-                                    self.character_first = card.name.clone();
-                                    self.character_last = card.surname.clone();
-                                }
-                            }
-                            self.window = name.into();
-                        }
-                    }
-                    ui.add_space(25.);
-                    ui.colored_label(GOLD, &self.data.settings.name);
-                    ui.label(format!(
-                        "{} · {}",
-                        self.data.settings.race, self.data.settings.class_name
-                    ));
-                    ui.label(
-                        RichText::new(concat!("Client natif · ", env!("CARGO_PKG_VERSION")))
-                            .size(11.)
-                            .color(MUTED),
-                    );
                 });
         }
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if self.updates.has_update() {
-                ui.horizontal(|ui| {
-                    ui.colored_label(GOLD, &self.updates.message);
-                    if ui.button("Ouvrir la mise à jour").clicked() {
-                        self.window = "connection".into();
-                    }
-                });
-            }
-            if self.window == "craft" {
-                self.draw_workshop(ui);
-                return;
-            }
-            ui.add_space(10.);
-            let room = self.data.settings.room.clone();
-            let available = ui.available_width();
-            let height = if ui.available_height() < 540. {
-                126.
-            } else {
-                150.
-            };
-            let (rect, _) =
-                ui.allocate_exact_size(egui::vec2(available, height), egui::Sense::hover());
-            if let Some(texture) = self.textures.get(&room) {
-                ui.painter().image(
-                    texture.id(),
-                    rect,
-                    egui::Rect::from_min_max(egui::pos2(0., 0.2), egui::pos2(1., 0.75)),
-                    Color32::WHITE,
-                );
-            }
-            let mut shade = egui::Mesh::default();
-            shade.colored_vertex(
-                rect.left_top(),
-                Color32::from_rgba_unmultiplied(9, 24, 28, 238),
-            );
-            shade.colored_vertex(
-                rect.right_top(),
-                Color32::from_rgba_unmultiplied(9, 24, 28, 52),
-            );
-            shade.colored_vertex(
-                rect.right_bottom(),
-                Color32::from_rgba_unmultiplied(9, 24, 28, 52),
-            );
-            shade.colored_vertex(
-                rect.left_bottom(),
-                Color32::from_rgba_unmultiplied(9, 24, 28, 238),
-            );
-            shade.add_triangle(0, 1, 2);
-            shade.add_triangle(0, 2, 3);
-            ui.painter().add(egui::Shape::mesh(shade));
-            ui.painter().text(
-                rect.left_top() + egui::vec2(24., 22.),
-                egui::Align2::LEFT_TOP,
-                "VOTRE ESCALE ENTRE DEUX AVENTURES",
-                egui::FontId::proportional(11.),
-                GOLD,
-            );
-            ui.painter().text(
-                rect.left_top() + egui::vec2(24., 48.),
-                egui::Align2::LEFT_TOP,
-                if room == "taverne" {
-                    "La Taverne"
-                } else {
-                    "Le Donjon"
-                },
-                ui_theme::fantasy_font(34.),
-                Color32::WHITE,
-            );
-            ui.painter().text(
-                rect.left_top() + egui::vec2(24., 102.),
-                egui::Align2::LEFT_TOP,
-                "Un salon privé, entre compagnons.",
-                egui::FontId::proportional(14.),
-                Color32::LIGHT_GRAY,
-            );
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!("{} / 10 compagnons", self.people.len()));
-                if ui
-                    .add_enabled(
-                        self.network.is_some()
-                            && self
-                                .last_cheers
-                                .is_none_or(|at| at.elapsed() > Duration::from_secs(5)),
-                        egui::Button::new("Lever ma chope"),
-                    )
-                    .clicked()
-                {
-                    if self.try_send(ClientMessage::Cheers) {
-                        self.last_cheers = Some(Instant::now());
-                    }
-                }
-                self.draw_screen_button(ui);
-                if ui
-                    .checkbox(&mut self.ready, "Prêt pour l’aventure")
-                    .changed()
-                {
-                    self.data.character.ready = self.ready;
-                }
-                select(ui, "role", &mut self.role, model::ROLES);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.goal)
-                        .hint_text("Envie du moment")
-                        .desired_width(170.)
-                        .char_limit(80),
-                );
-            });
-            if !self.notice.is_empty() {
-                ui.colored_label(GOLD, &self.notice);
-            }
-            self.draw_screen_banner(ui);
-            self.draw_room_content(ui);
-        });
         self.draw_window(ctx);
         self.draw_screen_windows(ctx);
         self.chat_images.viewer(ctx);
@@ -2214,33 +1948,23 @@ impl App {
             }
             return;
         }
-        if self.window == "character" {
-            let mut open = true;
-            let rect = ctx.content_rect();
-            let content_size = egui::vec2(
-                (rect.width() - 96.).min(1080.),
-                (rect.height() - 135.).min(750.),
-            );
-            egui::Window::new("Le carnet d’aventures")
-                .id(egui::Id::new("adventure-workspace-v4"))
-                .frame(ui_theme::dialog_frame())
-                .open(&mut open)
-                .default_pos(rect.min + egui::vec2(18., 18.))
-                .default_size(content_size)
-                .max_size(content_size)
-                .min_width(620.)
-                .min_height(360.)
-                .constrain_to(rect)
-                .resizable(true)
-                .show(ctx, |ui| {
-                    let size = ui.available_size().min(content_size);
-                    let (area, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-                    let mut body = ui.new_child(egui::UiBuilder::new().max_rect(area));
-                    body.set_clip_rect(area);
-                    self.draw_characters(&mut body);
-                });
-            if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        // Settings and the jukebox take the scene: see `draw_page`.
+        if self.is_page() {
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.window.clear();
+            }
+            return;
+        }
+        // The notebook and the companions are full pages: see `draw_book`.
+        if self.is_book() {
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if self.window == "friend" {
+                    self.window = "companions".into();
+                } else if self.window == "character_legacy" {
+                    self.window = "character".into();
+                } else {
+                    self.window.clear();
+                }
             }
             return;
         }
@@ -2295,7 +2019,23 @@ impl App {
                 480.
             })
             .resizable(true)
+            .collapsible(false)
+            // Dialogs stay between the header and the voice controls: muting must stay reachable.
+            .constrain_to({
+                let mut area = ctx.content_rect();
+                area.min.y += ui_theme::TOP_BAR;
+                area.max.y -= ui_theme::BOTTOM_BAR;
+                area
+            })
             .show(ctx, |ui| {
+                self.draw_dialog_body(ui);
+            });
+        if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.window.clear();
+        }
+    }
+    /// What a dialog or a page holds: its banner, then its controls in a scrolling column.
+    pub(crate) fn draw_dialog_body(&mut self, ui: &mut egui::Ui) {
                 let banner = match self.window.as_str() {
                     "ambience" => Some((
                         "ambience",
@@ -2574,67 +2314,10 @@ impl App {
                         "character" => self.draw_characters(ui),
                         "friend" => self.draw_friend(ui),
                         "character_legacy" => self.draw_shared_characters(ui),
-                        "companions" => {
-                            ui_theme::section_heading(ui, "Votre carnet");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.companion_search)
-                                    .hint_text("Rechercher un compagnon"),
-                            );
-                            let entries = self
-                                .data
-                                .companions
-                                .search(&self.companion_search)
-                                .into_iter()
-                                .cloned()
-                                .collect::<Vec<_>>();
-                            for entry in entries {
-                                if let Some(card) = entry.character.card.clone() {
-                                    ui.horizontal(|ui| {
-                                        if ui
-                                            .button(if entry.favorite {
-                                                "Favori"
-                                            } else {
-                                                "Favoriser"
-                                            })
-                                            .clicked()
-                                        {
-                                            self.data.companions.favorite(card.id);
-                                        }
-                                        if ui.button(card.display_name()).clicked() {
-                                            self.character_first = card.name.clone();
-                                            self.character_last = card.surname.clone();
-                                            self.selected_card = Some(card.clone());
-                                            self.extras_value = None;
-                                            self.friend_view
-                                                .open(entry.name.clone(), entry.character.clone());
-                                            self.window = "friend".into();
-                                        }
-                                        ui.label(if self.data.companions.live.contains(&card.id) {
-                                            "Dans ce salon"
-                                        } else if self.network.is_some() {
-                                            "Absent de ce salon"
-                                        } else {
-                                            "Présence inconnue"
-                                        });
-                                        if ui.small_button("Oublier").clicked() {
-                                            self.data.companions.forget(card.id);
-                                        }
-                                    });
-                                }
-                            }
-                            ui.separator();
-                            if ui.button("Ajouter par nom de personnage").clicked() {
-                                self.selected_card = None;
-                                self.window = "character".into();
-                            }
-                        }
+                        "companions" => self.draw_companions(ui),
                         "craft" => self.draw_workshop(ui),
                         _ => {}
                     });
-            });
-        if !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.window.clear();
-        }
     }
     fn draw_workshop(&mut self, ui: &mut egui::Ui) {
         let snapshots = self.addon_panel.snapshots();

@@ -1,14 +1,14 @@
 //! Shared native presentation for the crafting workspace. No data or network state.
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Response, RichText, Sense, Stroke, Vec2};
 
-pub const BG: Color32 = Color32::from_rgb(12, 24, 28);
-pub const PANEL: Color32 = Color32::from_rgb(21, 35, 39);
-pub const PANEL_ALT: Color32 = Color32::from_rgb(25, 41, 44);
-pub const BORDER: Color32 = Color32::from_rgb(48, 67, 68);
-pub const GOLD: Color32 = Color32::from_rgb(231, 188, 118);
-pub const MINT: Color32 = Color32::from_rgb(138, 202, 177);
+pub const BG: Color32 = Color32::from_rgb(26, 19, 16);
+pub const PANEL: Color32 = Color32::from_rgb(38, 29, 23);
+pub const PANEL_ALT: Color32 = Color32::from_rgb(45, 34, 27);
+pub const BORDER: Color32 = Color32::from_rgb(74, 58, 45);
+pub const GOLD: Color32 = Color32::from_rgb(233, 196, 119);
+pub const MINT: Color32 = Color32::from_rgb(242, 144, 63);
 pub const TEXT: Color32 = Color32::from_rgb(239, 235, 223);
-pub const MUTED: Color32 = Color32::from_rgb(164, 184, 180);
+pub const MUTED: Color32 = Color32::from_rgb(192, 175, 154);
 
 #[derive(Clone, Copy)]
 pub enum Icon {
@@ -148,88 +148,6 @@ pub fn page_header(ui: &mut egui::Ui, kind: Icon, title: &str, subtitle: &str) {
     );
 }
 
-pub fn nav_button(
-    ui: &mut egui::Ui,
-    kind: Icon,
-    label: &str,
-    selected: bool,
-    badge: Option<usize>,
-) -> Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    let p = ui.painter();
-    let hovered = response.hovered() || response.has_focus();
-    if selected || hovered {
-        p.rect_filled(
-            rect,
-            8.,
-            if selected {
-                Color32::from_rgb(49, 47, 34)
-            } else {
-                PANEL_ALT
-            },
-        );
-        p.rect_stroke(
-            rect,
-            8.,
-            Stroke::new(
-                1.0_f32,
-                if selected {
-                    Color32::from_rgb(109, 88, 50)
-                } else {
-                    BORDER
-                },
-            ),
-            egui::StrokeKind::Inside,
-        );
-    }
-    if selected {
-        p.rect_filled(
-            Rect::from_min_size(rect.min + egui::vec2(0., 10.), egui::vec2(3., 24.)),
-            2.,
-            GOLD,
-        );
-    }
-    icon(
-        p,
-        Rect::from_min_size(rect.min + egui::vec2(11., 12.), Vec2::splat(20.)),
-        kind,
-        if selected { GOLD } else { MUTED },
-    );
-    let reserved = if badge.is_some() { 32. } else { 6. };
-    let text_rect = Rect::from_min_max(
-        rect.min + egui::vec2(41., 0.),
-        rect.max - egui::vec2(reserved, 0.),
-    );
-    p.with_clip_rect(text_rect.intersect(ui.clip_rect())).text(
-        text_rect.left_center(),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(13.),
-        if selected { GOLD } else { TEXT },
-    );
-    if let Some(count) = badge {
-        let pill = Rect::from_center_size(
-            rect.right_center() - egui::vec2(17., 0.),
-            egui::vec2(24., 22.),
-        );
-        p.rect_filled(pill, 6., Color32::from_rgb(61, 57, 39));
-        p.text(
-            pill.center(),
-            Align2::CENTER_CENTER,
-            if count > 99 {
-                "99+".into()
-            } else {
-                count.to_string()
-            },
-            FontId::proportional(11.),
-            GOLD,
-        );
-    }
-    response.on_hover_text(label)
-}
-
 pub fn status(ui: &mut egui::Ui, text: &str, color: Color32) {
     let galley = ui
         .painter()
@@ -268,20 +186,6 @@ pub fn empty_state(ui: &mut egui::Ui, kind: Icon, title: &str, detail: &str) {
         ui.label(RichText::new(title).size(17.).color(TEXT));
         ui.add(egui::Label::new(RichText::new(detail).size(12.).color(MUTED)).wrap());
     });
-}
-
-pub fn workspace(ui: &mut egui::Ui, area: Rect, navigation: Rect) {
-    let p = ui.painter();
-    p.rect_filled(area, 0., BG);
-    let side = Rect::from_min_max(
-        navigation.min - egui::vec2(8., 8.),
-        navigation.max + egui::vec2(4., 8.),
-    );
-    p.rect_filled(side, 0., Color32::from_rgb(17, 31, 34));
-    p.line_segment(
-        [side.right_top(), side.right_bottom()],
-        Stroke::new(1.0_f32, BORDER),
-    );
 }
 
 pub fn apply_spacing(ui: &mut egui::Ui) {

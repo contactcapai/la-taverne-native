@@ -2,6 +2,7 @@ use crate::{
     adventures::{self, Action, Calendar},
     model,
 };
+use crate::ui_theme::pal;
 use chrono::{Datelike, TimeZone};
 use eframe::egui::{self, Color32, RichText};
 use std::{
@@ -108,6 +109,9 @@ pub struct Planner {
     month: chrono::NaiveDate,
     day: Option<chrono::NaiveDate>,
     confirm_cancel: Option<String>,
+    /// The outing whose detail is shown beside the agenda, and whether the month grid is open.
+    selected: Option<String>,
+    month_open: bool,
     load_failed: bool,
     /// The running request: (plain listing, started without the player asking).
     pending: (bool, bool),
@@ -151,6 +155,8 @@ impl Default for Planner {
             month: today.with_day(1).unwrap(),
             day: None,
             confirm_cancel: None,
+            selected: None,
+            month_open: false,
             load_failed,
             pending: (false, false),
             next_refresh: None,
@@ -212,6 +218,75 @@ impl Planner {
         self.api = api.into();
         self.code = code.into();
         self.player = player.into();
+    }
+    /// Render checks only: three outings in the local notebook, never saved.
+    pub fn preview(&mut self) {
+        let now = chrono::Utc::now().timestamp();
+        let me = adventures::actor(&self.token).unwrap_or_default();
+        let signup = |actor: &str, name: &str, role: &str, level: u32, status: &str| {
+            adventures::Signup {
+                actor: actor.into(),
+                player: name.into(),
+                character: name.into(),
+                guid: String::new(),
+                role: role.into(),
+                level,
+                status: status.into(),
+            }
+        };
+        let outing = |id: &str, by: &str, dungeon: &str, hours: i64, notes: &str, signups| {
+            adventures::Outing {
+                id: id.into(),
+                revision: 1,
+                owner: "demo".into(),
+                organizer: by.into(),
+                dungeon: dungeon.into(),
+                starts: now + hours * 3600,
+                notes: notes.into(),
+                cancelled: false,
+                signups,
+                size: 5,
+                caps: None,
+            }
+        };
+        self.remote = false;
+        self.local.events = vec![
+            outing(
+                "demo-1",
+                "Rakho",
+                "Profondeurs de Brassenoire",
+                3,
+                "Rendez-vous devant l’entrée, pierres de soins prêtes.",
+                vec![
+                    signup("demo-a", "Rakho", "DPS", 31, "yes"),
+                    signup("demo-b", "Morgash", "DPS", 30, "yes"),
+                    signup(&me, "Groki", "DPS", 31, "yes"),
+                    signup("demo-c", "Thalya", "Soigneur", 29, "maybe"),
+                ],
+            ),
+            outing(
+                "demo-2",
+                "Lunéa",
+                "Kraal de Tranchebauge",
+                4 * 24,
+                "",
+                vec![
+                    signup("demo-d", "Lunéa", "Soigneur", 31, "yes"),
+                    signup("demo-e", "Geff", "Tank", 32, "yes"),
+                    signup("demo-a", "Rakho", "DPS", 31, "yes"),
+                    signup("demo-b", "Morgash", "DPS", 30, "yes"),
+                    signup("demo-c", "Thalya", "DPS", 29, "yes"),
+                ],
+            ),
+            outing(
+                "demo-3",
+                "Geff",
+                "Gnomeregan",
+                14 * 24,
+                "",
+                vec![signup("demo-e", "Geff", "Tank", 32, "yes")],
+            ),
+        ];
     }
     pub fn plan(&mut self, name: &str) {
         self.dungeon = name.into();
@@ -347,9 +422,13 @@ impl Planner {
         if self.poll_worker() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
-        ui.heading("Calendrier des donjons");
-        ui.label("Choisissez votre personnage, réservez votre rôle, retrouvez vos compagnons.");
+        let now = chrono::Utc::now().timestamp();
         ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("Prochaines sorties")
+                    .font(crate::ui_theme::fantasy_font(20.))
+                    .color(pal::GOLD),
+            );
             ui.add_enabled_ui(self.worker.is_none(), |ui| {
                 if ui
                     .selectable_label(!self.remote, "Mon carnet local")
@@ -368,14 +447,27 @@ impl Planner {
                 if ui.button("Actualiser").clicked() {
                     self.request(Action::List)
                 }
-                if ui.button("+ Préparer une sortie").clicked() {
-                    self.create = !self.create;
-                }
             });
+            if ui
+                .selectable_label(self.month_open, "Voir le mois")
+                .on_hover_text("Le mois entier, sorties passées comprises")
+                .clicked()
+            {
+                self.month_open = !self.month_open;
+                if !self.month_open {
+                    self.day = None;
+                }
+            }
+            if ui
+                .add_enabled(self.worker.is_none(), egui::Button::new("+ Préparer une sortie"))
+                .clicked()
+            {
+                self.create = !self.create;
+            }
         });
         ui.small(if self.remote {"Partagé avec les membres ayant le code du groupe. Actualisé seul chaque minute ; rappel une heure puis un quart d’heure avant vos sorties."} else {"Carnet privé sur ce PC. Les sorties et inscriptions ici ne sont pas transmises au groupe."});
         if !self.status.is_empty() {
-            ui.colored_label(Color32::from_rgb(218, 178, 101), &self.status);
+            ui.colored_label(Color32::from_rgb(233, 196, 119), &self.status);
         }
         if self.worker.is_some() && !self.pending.1 {
             ui.spinner();
@@ -470,6 +562,14 @@ impl Planner {
             });
         }
         ui.add_space(8.);
+        let events = if self.remote {
+            &self.shared
+        } else {
+            &self.local
+        }
+        .events
+        .clone();
+        if self.month_open {
         ui.horizontal(|ui| {
             if ui.small_button("<").clicked() {
                 if let Some(d) = self.month.checked_sub_months(chrono::Months::new(1)) {
@@ -503,13 +603,6 @@ impl Planner {
                 self.day = None;
             }
         });
-        let events = if self.remote {
-            &self.shared
-        } else {
-            &self.local
-        }
-        .events
-        .clone();
         let offset = self.month.weekday().num_days_from_monday() as i64;
         egui::Grid::new("outing-month")
             .num_columns(7)
@@ -548,87 +641,253 @@ impl Planner {
                 }
             });
         ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            ui.label("S’inscrire avec");
-            self.character = self.character.min(characters.len().saturating_sub(1));
-            egui::ComboBox::from_id_salt("outing-character")
-                .selected_text(
-                    characters
-                        .get(self.character)
-                        .map(|c| c.0.as_str())
-                        .unwrap_or("Importez un personnage"),
-                )
-                .show_ui(ui, |ui| {
-                    for (i, c) in characters.iter().enumerate() {
-                        ui.selectable_value(
-                            &mut self.character,
-                            i,
-                            format!("{} · niv. {}", c.0, c.2),
-                        );
-                    }
-                });
-            egui::ComboBox::from_id_salt("outing-role")
-                .selected_text(&self.role)
-                .show_ui(ui, |ui| {
-                    for r in adventures::ROLES {
-                        ui.selectable_value(&mut self.role, r.into(), r);
-                    }
-                });
-            egui::ComboBox::from_id_salt("outing-status")
-                .selected_text(status_label(&self.status_choice))
-                .show_ui(ui, |ui| {
-                    for st in adventures::STATUSES {
-                        ui.selectable_value(&mut self.status_choice, st.into(), status_label(st));
-                    }
-                });
-        });
+        }
         let me = adventures::actor(&self.token).unwrap_or_default();
-        let shown: Vec<_> = events
+        let mut shown: Vec<&adventures::Outing> = events
             .iter()
-            .filter(|e| self.day.is_none_or(|d| local_date(e.starts) == Some(d)))
+            .filter(|e| match self.day {
+                Some(d) => local_date(e.starts) == Some(d),
+                // The agenda keeps what is coming; the month view keeps everything.
+                None => self.month_open || (!e.cancelled && e.starts > now - 3 * 3600),
+            })
             .collect();
+        shown.sort_by_key(|e| e.starts);
         if shown.is_empty() {
             ui.add_space(12.);
             ui.label("Aucune sortie prévue. Préparez la première avec vos compagnons.");
+            if !self.month_open && !events.is_empty() {
+                ui.small("Les sorties passées ou annulées restent dans « Voir le mois ».");
+            }
+            return;
         }
-        for e in shown {
-            ui.push_id(&e.id, |ui| {
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.strong(RichText::new(&e.dungeon).size(18.));
+        if !shown.iter().any(|e| Some(&e.id) == self.selected.as_ref()) {
+            self.selected = shown.first().map(|e| e.id.clone());
+        }
+        let chosen = shown
+            .iter()
+            .find(|e| Some(&e.id) == self.selected.as_ref())
+            .map(|e| (*e).clone());
+        let wide = ui.available_width() > 780.;
+        let detail_width = 372.;
+        let list_width = if wide {
+            ui.available_width() - detail_width - 14.
+        } else {
+            ui.available_width()
+        };
+        let mut pick = None;
+        let month_open = self.month_open;
+        let rows = |ui: &mut egui::Ui, pick: &mut Option<String>| {
+            ui.set_width(list_width);
+            ui.spacing_mut().item_spacing.y = 8.;
+            for e in &shown {
+                let on = chosen.as_ref().is_some_and(|c| c.id == e.id);
+                let (rect, response) =
+                    ui.allocate_exact_size(egui::vec2(list_width, 66.), egui::Sense::click());
+                let lit = response.hovered() || response.has_focus();
+                let p = ui.painter_at(rect);
+                p.rect_filled(
+                    rect,
+                    12.,
+                    if on {
+                        Color32::from_rgb(59, 45, 35)
+                    } else if lit {
+                        pal::PANEL2
+                    } else {
+                        pal::PANEL
+                    },
+                );
+                p.rect_stroke(
+                    rect,
+                    12.,
+                    egui::Stroke::new(if on { 1.6_f32 } else { 1. }, if on || lit { pal::GOLD } else { pal::LINE }),
+                    egui::StrokeKind::Inside,
+                );
+                let when = chrono::Local.timestamp_opt(e.starts, 0).single();
+                let day_x = rect.left() + 40.;
+                if let Some(d) = when {
+                    p.text(
+                        egui::pos2(day_x, rect.top() + 14.),
+                        egui::Align2::CENTER_CENTER,
+                        WEEKDAYS[d.weekday().num_days_from_monday() as usize],
+                        egui::FontId::proportional(12.),
+                        pal::MUTED,
+                    );
+                    p.text(
+                        egui::pos2(day_x, rect.center().y),
+                        egui::Align2::CENTER_CENTER,
+                        d.day().to_string(),
+                        crate::ui_theme::fantasy_font(20.),
+                        pal::GOLD,
+                    );
+                    p.text(
+                        egui::pos2(day_x, rect.bottom() - 13.),
+                        egui::Align2::CENTER_CENTER,
+                        d.format("%H:%M").to_string(),
+                        egui::FontId::proportional(12.),
+                        pal::TEXT,
+                    );
+                }
+                p.line_segment(
+                    [egui::pos2(rect.left() + 78., rect.top() + 10.), egui::pos2(rect.left() + 78., rect.bottom() - 10.)],
+                    egui::Stroke::new(1., pal::LINE),
+                );
+                // Right side first: its width decides how much room the title keeps.
+                let mut right = rect.right() - 12.;
+                let mine = e.signups.iter().find(|s| s.actor == me);
+                let (mine_text, mine_color) = match mine.map(|s| s.status.as_str()) {
+                    Some("maybe") => ("Peut-être", pal::GOLD),
+                    Some("bench") => ("Remplaçant", pal::GOLD),
+                    Some(_) => ("Je viens", pal::GREEN),
+                    None => ("Pas inscrit", pal::MUTED),
+                };
+                let confirmed = e.confirmed().count();
+                let full = confirmed as u32 >= e.size;
+                for (text, color) in [
+                    (mine_text.to_string(), mine_color),
+                    (format!("{confirmed} / {}", e.size), if full { pal::GREEN } else { pal::EMBER }),
+                ] {
+                    let galley = p.layout_no_wrap(text, egui::FontId::proportional(12.), color);
+                    let pill = egui::Rect::from_min_size(
+                        egui::pos2(right - galley.size().x - 16., rect.center().y - 10.),
+                        egui::vec2(galley.size().x + 16., 20.),
+                    );
+                    p.rect_filled(pill, 10., pal::WOOD);
+                    p.rect_stroke(pill, 10., egui::Stroke::new(1., color.gamma_multiply(0.55)), egui::StrokeKind::Inside);
+                    p.galley(pill.center() - galley.size() / 2., galley, color);
+                    right = pill.left() - 6.;
+                }
+                let text_left = rect.left() + 92.;
+                let room = (right - text_left - 6.).max(40.);
+                let title = p.layout(
+                    e.dungeon.clone(),
+                    egui::FontId::proportional(17.),
+                    pal::TEXT,
+                    f32::INFINITY,
+                );
+                p.with_clip_rect(egui::Rect::from_min_max(egui::pos2(text_left, rect.top()), egui::pos2(text_left + room, rect.bottom())))
+                    .galley(egui::pos2(text_left, rect.top() + 12.), title, pal::TEXT);
+                let caps = e.caps();
+                let missing = adventures::ROLES
+                    .iter()
+                    .filter_map(|role| {
+                        let taken = e.confirmed().filter(|s| s.role == *role).count() as u32;
+                        (caps.of(role) > taken).then(|| format!("{} {}", caps.of(role) - taken, role.to_lowercase()))
+                    })
+                    .collect::<Vec<_>>();
+                let state = if e.cancelled {
+                    "Annulée".to_string()
+                } else if e.starts <= now {
+                    "Passée".to_string()
+                } else {
+                    relative_day(e.starts, now)
+                };
+                let line = format!(
+                    "{state} · proposée par {} · {}",
+                    e.organizer,
+                    if missing.is_empty() { "groupe complet".to_string() } else { format!("il manque {}", missing.join(", ")) }
+                );
+                let sub = p.layout(line, egui::FontId::proportional(12.5), pal::MUTED, f32::INFINITY);
+                p.with_clip_rect(egui::Rect::from_min_max(egui::pos2(text_left, rect.top()), egui::pos2(text_left + room, rect.bottom())))
+                    .galley(egui::pos2(text_left, rect.top() + 37.), sub, pal::MUTED);
+                if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    *pick = Some(e.id.clone());
+                }
+            }
+            if !month_open {
+                ui.small("Les sorties passées ou annulées restent dans « Voir le mois ».");
+            }
+        };
+        if wide {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| rows(ui, &mut pick));
+                ui.add_space(6.);
+                ui.vertical(|ui| {
+                    ui.set_width(detail_width);
+                    if let Some(e) = &chosen {
+                        self.detail(ui, e, characters, prep, &me, now);
+                    }
+                });
+            });
+        } else {
+            rows(ui, &mut pick);
+            ui.add_space(8.);
+            if let Some(e) = &chosen {
+                self.detail(ui, e, characters, prep, &me, now);
+            }
+        }
+        if pick.is_some() {
+            self.selected = pick;
+            self.confirm_cancel = None;
+        }
+    }
+    /// The chosen outing: who comes in which role, then the player's own sign-up.
+    fn detail(
+        &mut self,
+        ui: &mut egui::Ui,
+        e: &adventures::Outing,
+        characters: &[(String, String, u32)],
+        prep: &PrepContext,
+        me: &str,
+        now: i64,
+    ) {
+        egui::Frame::new()
+            .fill(pal::WOOD)
+            .stroke(egui::Stroke::new(1., pal::LINE))
+            .corner_radius(12)
+            .inner_margin(14)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.push_id(&e.id, |ui| {
                     let when = chrono::Local
                         .timestamp_opt(e.starts, 0)
                         .single()
-                        .map(|d| d.format("%d/%m à %H:%M").to_string())
+                        .map(|d| {
+                            format!(
+                                "{} {} {} · {}",
+                                WEEKDAYS_LONG[d.weekday().num_days_from_monday() as usize],
+                                d.day(),
+                                MONTHS[d.month0() as usize].to_lowercase(),
+                                d.format("%H:%M")
+                            )
+                        })
                         .unwrap_or_default();
-                    ui.label(format!(
-                        "{when} · {} · proposé par {} · {} / {} inscrits",
-                        size_label(e.size),
-                        e.organizer,
-                        e.confirmed().count(),
-                        e.size
-                    ));
+                    ui.label(RichText::new(when).size(12.5).color(pal::MUTED));
+                    ui.label(
+                        RichText::new(&e.dungeon)
+                            .font(crate::ui_theme::fantasy_font(20.))
+                            .color(pal::GOLD),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "{} · proposée par {} · {} / {} inscrits",
+                            size_label(e.size),
+                            e.organizer,
+                            e.confirmed().count(),
+                            e.size
+                        ))
+                        .color(pal::MUTED),
+                    );
                     if !e.notes.is_empty() {
                         ui.label(&e.notes);
                     }
+                    ui.add_space(6.);
                     let caps = e.caps();
                     for role in adventures::ROLES {
-                        let names = e
-                            .confirmed()
-                            .filter(|s| s.role == role)
-                            .map(|s| format!("{} (niv. {}, {})", s.character, s.level, s.player))
-                            .collect::<Vec<_>>();
-                        let cap = caps.of(role);
-                        ui.label(format!(
-                            "{role} {}/{cap} : {}",
-                            names.len(),
-                            if names.is_empty() {
-                                "places disponibles".into()
-                            } else if names.len() < cap as usize {
-                                format!("{} · reste {}", names.join(", "), cap as usize - names.len())
-                            } else {
-                                names.join(", ")
-                            }
-                        ));
+                        let cap = caps.of(role) as usize;
+                        let taken = e.confirmed().filter(|s| s.role == role).collect::<Vec<_>>();
+                        for s in &taken {
+                            slot(ui, &format!("{} · niv. {}", s.character, s.level), &s.player, role, s.actor == me);
+                        }
+                        if cap > taken.len() {
+                            let free = cap - taken.len();
+                            slot(
+                                ui,
+                                &if free == 1 { "Place libre".to_string() } else { format!("{free} places libres") },
+                                "",
+                                role,
+                                false,
+                            );
+                        }
                     }
                     for (status, title) in [("maybe", "Peut-être"), ("bench", "Remplaçants")] {
                         let names = e
@@ -638,84 +897,168 @@ impl Planner {
                             .map(|s| format!("{} ({}, niv. {}, {})", s.character, s.role, s.level, s.player))
                             .collect::<Vec<_>>();
                         if !names.is_empty() {
-                            ui.label(RichText::new(format!("{title} : {}", names.join(", "))).color(Color32::from_rgb(157, 177, 172)));
+                            ui.label(RichText::new(format!("{title} : {}", names.join(", "))).color(pal::MUTED));
                         }
                     }
-                    if self.remote && !e.cancelled && e.starts > chrono::Utc::now().timestamp() && !e.signups.is_empty() {
+                    if self.remote && !e.cancelled && e.starts > now && !e.signups.is_empty() {
                         egui::CollapsingHeader::new("Préparation")
                             .id_salt(("prep", &e.id))
                             .show(ui, |ui| {
-                                for (line, ready) in prep_lines(e, prep, chrono::Utc::now().timestamp()) {
+                                for (line, ready) in prep_lines(e, prep, now) {
                                     ui.label(RichText::new(format!("{} {line}", if ready { "✓" } else { "•" })).color(
-                                        if ready { Color32::from_rgb(92, 168, 104) } else { Color32::from_rgb(215, 222, 214) },
+                                        if ready { Color32::from_rgb(92, 168, 104) } else { Color32::from_rgb(229, 217, 201) },
                                     ));
                                 }
                                 ui.small("Quêtes, verrous et durabilité de ceux qui partagent leur préparation (Aventures → fiche du personnage). Quêtes lues dans le journal des donjons de ce PC.");
                             });
                     }
+                    ui.add_space(6.);
                     if e.cancelled {
                         ui.label("Sortie annulée");
-                    } else if e.starts <= chrono::Utc::now().timestamp() {
+                        return;
+                    }
+                    if e.starts <= now {
                         ui.label("Sortie passée");
-                    } else {
-                        ui.add_enabled_ui(self.worker.is_none(), |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                if ui
-                                    .add_enabled(
-                                        !characters.is_empty(),
-                                        egui::Button::new(
-                                            if e.signups.iter().any(|s| s.actor == me) {
-                                                "Changer mon inscription"
-                                            } else {
-                                                "M’inscrire"
-                                            },
-                                        ),
-                                    )
-                                    .clicked()
-                                {
-                                    if let Some(c) = characters.get(self.character) {
-                                        self.request(Action::Join {
-                                            id: e.id.clone(),
-                                            revision: e.revision,
-                                            character: c.0.clone(),
-                                            guid: c.1.clone(),
-                                            level: c.2,
-                                            role: self.role.clone(),
-                                            status: Some(self.status_choice.clone()),
-                                        });
-                                    }
+                        return;
+                    }
+                    ui.label(RichText::new("Mon inscription").size(12.5).color(pal::MUTED));
+                    ui.horizontal_wrapped(|ui| {
+                        self.character = self.character.min(characters.len().saturating_sub(1));
+                        egui::ComboBox::from_id_salt("outing-character")
+                            .selected_text(
+                                characters
+                                    .get(self.character)
+                                    .map(|c| c.0.as_str())
+                                    .unwrap_or("Importez un personnage"),
+                            )
+                            .show_ui(ui, |ui| {
+                                for (i, c) in characters.iter().enumerate() {
+                                    ui.selectable_value(
+                                        &mut self.character,
+                                        i,
+                                        format!("{} · niv. {}", c.0, c.2),
+                                    );
                                 }
-                                if e.signups.iter().any(|s| s.actor == me)
-                                    && ui.button("Me désinscrire").clicked()
-                                {
-                                    self.request(Action::Leave {
+                            });
+                        egui::ComboBox::from_id_salt("outing-role")
+                            .selected_text(&self.role)
+                            .show_ui(ui, |ui| {
+                                for r in adventures::ROLES {
+                                    ui.selectable_value(&mut self.role, r.into(), r);
+                                }
+                            });
+                        egui::ComboBox::from_id_salt("outing-status")
+                            .selected_text(status_label(&self.status_choice))
+                            .show_ui(ui, |ui| {
+                                for st in adventures::STATUSES {
+                                    ui.selectable_value(&mut self.status_choice, st.into(), status_label(st));
+                                }
+                            });
+                    });
+                    let signed = e.signups.iter().any(|s| s.actor == me);
+                    ui.add_enabled_ui(self.worker.is_none(), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .add_enabled(
+                                    !characters.is_empty(),
+                                    egui::Button::new(if signed { "Changer mon inscription" } else { "M’inscrire" }),
+                                )
+                                .clicked()
+                            {
+                                if let Some(c) = characters.get(self.character) {
+                                    self.request(Action::Join {
+                                        id: e.id.clone(),
+                                        revision: e.revision,
+                                        character: c.0.clone(),
+                                        guid: c.1.clone(),
+                                        level: c.2,
+                                        role: self.role.clone(),
+                                        status: Some(self.status_choice.clone()),
+                                    });
+                                }
+                            }
+                            if signed && ui.button("Me désinscrire").clicked() {
+                                self.request(Action::Leave {
+                                    id: e.id.clone(),
+                                    revision: e.revision,
+                                });
+                            }
+                            if e.owner == me && ui.small_button("Annuler la sortie…").clicked() {
+                                self.confirm_cancel = Some(e.id.clone());
+                            }
+                            if self.confirm_cancel.as_ref() == Some(&e.id) {
+                                if ui.button("Confirmer l’annulation").clicked() {
+                                    self.request(Action::Cancel {
                                         id: e.id.clone(),
                                         revision: e.revision,
                                     });
+                                    self.confirm_cancel = None;
                                 }
-                                if e.owner == me && ui.small_button("Annuler la sortie…").clicked()
-                                {
-                                    self.confirm_cancel = Some(e.id.clone());
+                                if ui.small_button("Garder").clicked() {
+                                    self.confirm_cancel = None;
                                 }
-                                if self.confirm_cancel.as_ref() == Some(&e.id) {
-                                    if ui.button("Confirmer l’annulation").clicked() {
-                                        self.request(Action::Cancel {
-                                            id: e.id.clone(),
-                                            revision: e.revision,
-                                        });
-                                        self.confirm_cancel = None;
-                                    }
-                                    if ui.small_button("Garder").clicked() {
-                                        self.confirm_cancel = None;
-                                    }
-                                }
-                            });
+                            }
                         });
-                    }
+                    });
                 });
             });
-        }
     }
+}
+const WEEKDAYS: [&str; 7] = ["Lun.", "Mar.", "Mer.", "Jeu.", "Ven.", "Sam.", "Dim."];
+const WEEKDAYS_LONG: [&str; 7] = ["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"];
+const MONTHS: [&str; 12] = [
+    "Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet", "Août", "Septembre",
+    "Octobre", "Novembre", "Décembre",
+];
+/// « Ce soir », « Demain », « Dans 4 jours » : how far an outing is, in local days.
+fn relative_day(starts: i64, now: i64) -> String {
+    match (local_date(starts), local_date(now)) {
+        (Some(day), Some(today)) => match (day - today).num_days() {
+            0 => "Aujourd’hui".into(),
+            1 => "Demain".into(),
+            n if n < 14 => format!("Dans {n} jours"),
+            n => format!("Dans {} semaines", n / 7),
+        },
+        _ => String::new(),
+    }
+}
+/// One line of the composition: who holds the place, or that it is free.
+fn slot(ui: &mut egui::Ui, title: &str, player: &str, role: &str, own: bool) {
+    let free = player.is_empty();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.), egui::Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 8., if free { pal::BG } else { pal::PANEL });
+    p.rect_stroke(
+        rect,
+        8.,
+        egui::Stroke::new(1., if own { pal::GOLD } else { pal::LINE }),
+        egui::StrokeKind::Inside,
+    );
+    let color = match role {
+        "Tank" => Color32::from_rgb(126, 200, 227),
+        "Soigneur" => pal::GREEN,
+        _ => pal::EMBER,
+    };
+    let tag = p.layout_no_wrap(
+        if own { format!("{role} · vous") } else { role.to_string() },
+        egui::FontId::proportional(12.),
+        color,
+    );
+    let pill = egui::Rect::from_min_size(
+        egui::pos2(rect.right() - tag.size().x - 24., rect.center().y - 10.),
+        egui::vec2(tag.size().x + 16., 20.),
+    );
+    p.rect_stroke(pill, 10., egui::Stroke::new(1., color.gamma_multiply(0.55)), egui::StrokeKind::Inside);
+    p.galley(pill.center() - tag.size() / 2., tag, color);
+    let text = if free { title.to_string() } else { format!("{title} — {player}") };
+    p.with_clip_rect(egui::Rect::from_min_max(rect.min, egui::pos2(pill.left() - 6., rect.bottom())))
+        .text(
+            egui::pos2(rect.left() + 10., rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            text,
+            egui::FontId::proportional(14.),
+            if free { pal::MUTED } else { pal::TEXT },
+        );
 }
 fn size_label(size: u32) -> String {
     match size {

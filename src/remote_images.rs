@@ -182,13 +182,13 @@ impl RemoteImages {
         }
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
         ui.painter()
-            .rect_filled(rect, 4.0, egui::Color32::from_rgb(29, 48, 52));
+            .rect_filled(rect, 4.0, egui::Color32::from_rgb(53, 40, 31));
         ui.painter().text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
             "◇",
             egui::FontId::proportional(size.y.min(24.0)),
-            egui::Color32::from_rgb(139, 163, 159),
+            egui::Color32::from_rgb(170, 152, 131),
         );
         response.on_hover_text(if allowed {
             "Image en cours de chargement ou indisponible"

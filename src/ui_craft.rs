@@ -305,16 +305,15 @@ impl CraftPanel {
         self.workshop.set_snapshots_revision(snapshots_revision);
         let size = ui.available_size();
         let (area, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        let navigation_width = if size.x < 1100. { 160. } else { 180. };
-        let left = egui::Rect::from_min_size(area.min, egui::vec2(navigation_width, size.y));
-        let right = egui::Rect::from_min_max(egui::pos2(left.right() + 16., area.top()), area.max);
-        crate::atelier_style::workspace(ui, area, left);
+        // Tabs in a row at the top; the page takes the whole width under them.
+        let top = egui::Rect::from_min_size(area.min, egui::vec2(size.x, 40.));
+        let right = egui::Rect::from_min_max(egui::pos2(area.left(), top.bottom() + 8.), area.max);
         ui.scope_builder(
             egui::UiBuilder::new()
-                .max_rect(left)
+                .max_rect(top)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
             |ui| {
-                ui.set_clip_rect(left.intersect(ui.clip_rect()));
+                ui.set_clip_rect(top.intersect(ui.clip_rect()));
                 self.workshop.navigation(ui);
             },
         );

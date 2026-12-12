@@ -127,43 +127,53 @@ fn total_label(value: (u128, usize)) -> String {
 }
 
 impl Workshop {
+    /// The workshop's own tabs, in one row above its pages, like the notebook's.
     pub fn navigation(&mut self, ui: &mut egui::Ui) {
         self.load();
-        ui.spacing_mut().item_spacing.y = 8.;
-        ui.add_space(8.);
-        ui.label(RichText::new("L’ATELIER").strong().color(GOLD).size(19.));
-        quiet(ui, "Métiers & marché");
-        ui.add_space(16.);
-        for (tab, kind, label) in [
-            (0, Icon::Craft, "Artisanat"),
-            (2, Icon::Market, "Hôtel des ventes"),
-            (1, Icon::Cart, "Courses"),
-            (4, Icon::Star, "Favoris"),
-            (5, Icon::Sources, "Données"),
-        ] {
-            let badge =
-                (tab == 1 && !self.saved.plans.is_empty()).then_some(self.saved.plans.len());
-            if atelier::nav_button(ui, kind, label, self.tab == tab, badge).clicked() {
-                self.tab = tab;
-                if tab == 2 {
-                    self.market_panel.set_view(MarketView::Prices);
-                }
-                if tab == 5 {
-                    self.market_panel.set_view(MarketView::Sources);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new("L’Atelier")
+                    .font(crate::ui_theme::fantasy_font(24.))
+                    .color(GOLD),
+            )
+            .on_hover_text("Métiers et marché · stocks privés, sacs relevés, prix unitaires observés");
+            ui.add_space(8.);
+            for (tab, label) in [
+                (0, "Artisanat"),
+                (2, "Hôtel des ventes"),
+                (1, "Courses"),
+                (4, "Favoris"),
+                (5, "Données"),
+            ] {
+                let text = if tab == 1 && !self.saved.plans.is_empty() {
+                    format!("{label} · {}", self.saved.plans.len())
+                } else {
+                    label.to_string()
+                };
+                if ui
+                    .add(
+                        egui::Button::new(text)
+                            .selected(self.tab == tab)
+                            .corner_radius(16),
+                    )
+                    .clicked()
+                {
+                    self.tab = tab;
+                    if tab == 2 {
+                        self.market_panel.set_view(MarketView::Prices);
+                    }
+                    if tab == 5 {
+                        self.market_panel.set_view(MarketView::Sources);
+                    }
                 }
             }
-        }
-        ui.add_space(16.);
-        ui.separator();
-        quiet(ui, "Stocks privés · sacs relevés");
-        quiet(ui, "Prix unitaires observés");
-        if !self.writable {
-            atelier::status(ui, "Session non enregistrée", GOLD);
-        }
-        if !self.status.is_empty() {
-            ui.add_space(8.);
-            ui.add(egui::Label::new(RichText::new(&self.status).size(12.).color(GOLD)).wrap());
-        }
+            if !self.writable {
+                atelier::status(ui, "Session non enregistrée", GOLD);
+            }
+            if !self.status.is_empty() {
+                ui.add(egui::Label::new(RichText::new(&self.status).size(12.).color(GOLD)).wrap());
+            }
+        });
     }
     fn context_ui(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;

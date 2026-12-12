@@ -265,6 +265,23 @@ impl AddonPanel {
         }];
         self.rebuild_snapshot_cache();
     }
+    /// Render checks only: a main character, a reroll and a few outings.
+    pub fn preview_roster(&mut self) {
+        self.preview_economy();
+        let first = self.saved.sources[0].clone();
+        let mut second = first.clone();
+        second.path = PathBuf::from("demo-reroll.lua");
+        if let Some(s) = &mut second.snapshot {
+            s.name = "Zarok".into();
+            s.guid = format!("{}-reroll", s.guid);
+            s.level = 24;
+        }
+        self.saved.main = Some(first.path.clone());
+        self.selected = Some(first.path.clone());
+        self.saved.sources.push(second);
+        self.rebuild_snapshot_cache();
+        self.preview_planner();
+    }
     /// Render checks only: one character published from another PC.
     pub fn preview_elsewhere(&mut self) {
         use crate::group::{Character, Profession, Recipe};
@@ -1020,6 +1037,8 @@ mod tests {
             grimoire: Default::default(),
         };
         let ctx = egui::Context::default();
+        // The notebook draws its title in the theme's own font family.
+        crate::ui_theme::apply(&ctx);
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let (browse, apply) = panel.draw(ui, false, None);

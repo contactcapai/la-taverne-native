@@ -149,7 +149,7 @@ impl App {
         }
 
         egui::Frame::group(ui.style())
-            .fill(Color32::from_rgb(13, 29, 31))
+            .fill(Color32::from_rgb(30, 23, 19))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if official {

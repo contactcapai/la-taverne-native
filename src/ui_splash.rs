@@ -75,7 +75,7 @@ impl Splash {
                     Pos2::new((1. + crop) * 0.5, 1.),
                 );
                 painter.image(background.id(), rect, uv, Color32::WHITE);
-                painter.rect_filled(rect, 0., Color32::from_rgba_unmultiplied(5, 16, 20, 222));
+                painter.rect_filled(rect, 0., Color32::from_rgba_unmultiplied(17, 12, 10, 222));
                 let border = rect.shrink(24. * scale);
                 painter.rect_stroke(
                     border,

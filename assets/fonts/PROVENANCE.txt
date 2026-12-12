@@ -8,3 +8,10 @@ https://raw.githubusercontent.com/google/fonts/main/ofl/cinzel/Cinzel%5Bwght%5D.
 https://raw.githubusercontent.com/google/fonts/main/ofl/lato/Lato-Regular.ttf
 Licenses: docs/licenses/fonts/cinzel/OFL.txt and docs/licenses/fonts/lato/OFL.txt.
 These fonts are added after the original November 8 dependency inventory.
+
+Typography - 2026-12-12
+Alegreya Sans Regular: body text, chat, settings and buttons (wood-and-ember look).
+Lato Regular stays embedded as the fallback for signs Alegreya Sans lacks.
+Official source file:
+https://raw.githubusercontent.com/google/fonts/main/ofl/alegreyasans/AlegreyaSans-Regular.ttf
+License: docs/licenses/fonts/alegreyasans/OFL.txt.

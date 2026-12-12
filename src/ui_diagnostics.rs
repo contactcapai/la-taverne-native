@@ -187,6 +187,30 @@ impl RenderCheck {
                     },
                 },
             ];
+            let now = protocol::now_ms();
+            for (minutes, kind, name, text) in [
+                (26 * 60, "leave", "Geff", "quitte le salon"),
+                (95, "join", "Lunéa", "pousse la porte de la Taverne."),
+                (94, "message", "Lunéa", "Bonsoir ! Quelqu’un pour les Profondeurs de Brassenoire ce soir ?"),
+                (93, "message", "Groki", "Présent. Je finis une quête et j’arrive, il me manque juste deux griffes."),
+                (92, "join", "Geff", "fait une entrée héroïque."),
+                (91, "message", "Geff", "Je peux tanker si vous voulez, mais il faut que je répare avant : mon armure est dans le rouge et je n’ai plus une pièce d’argent sur moi."),
+                (90, "cheers", "Lunéa", "lève sa chope !"),
+                (60, "message", "Groki", "On part à 21 h ?"),
+                (59, "message", "Lunéa", "Parfait."),
+                (58, "message", "Geff", "Ça me va. Je préviens Thalya."),
+                (12, "leave", "Geff", "quitte le salon"),
+            ] {
+                app.data.chat.add(model::ChatEntry {
+                    image: None,
+                    room: "taverne".into(),
+                    kind: kind.into(),
+                    name: name.into(),
+                    text: text.into(),
+                    at: now.saturating_sub(minutes * 60_000),
+                    loot: None,
+                });
+            }
             app.data.chat.add(model::ChatEntry {
                 image: None,
                 room: "taverne".into(),
@@ -225,6 +249,7 @@ impl RenderCheck {
         }
         .into();
         if (20..26).contains(&self.phase) {
+            app.addon_panel.preview_roster();
             app.addon_panel.preview_tab(self.phase - 20);
         }
         if self.phase == 25 {

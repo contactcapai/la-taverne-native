@@ -61,7 +61,7 @@ impl App {
             ui.strong(if capturing {if self.muted{"Micro actif · voix coupée pour les autres"}else{"Micro actif"}}else{"Micro au repos"});
             let raw=if capturing{self.audio.level()}else{0.};
             let processed=if capturing{self.audio.processed_level()}else{0.};
-            ui.add(egui::ProgressBar::new((raw*5.).clamp(0.,1.)).text("Entrée du microphone").fill(egui::Color32::from_rgb(104,164,151)));
+            ui.add(egui::ProgressBar::new((raw*5.).clamp(0.,1.)).text("Entrée du microphone").fill(egui::Color32::from_rgb(104, 164, 151)));
             ui.add(egui::ProgressBar::new((processed*5.).clamp(0.,1.)).text("Après les traitements · avant la coupure micro").fill(GOLD));
             if capturing && self.audio.input_clipping(){ui.colored_label(GOLD,"Le signal d’entrée approche de la saturation : baissez le niveau du micro dans Windows ou sur votre interface audio.");}
             if capturing && self.data.settings.speech_gate {ui.small(if self.audio.gate_open(){"Coupe-bruit : ouvert pour la voix"}else{"Coupe-bruit : bruit de fond atténué"});}

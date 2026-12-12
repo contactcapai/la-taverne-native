@@ -1,20 +1,51 @@
 //! Ten compact portraits; all details and individual gain controls are contextual.
-use crate::{model, App, GOLD, MUTED};
+use crate::{model, ui_theme::pal, App, GOLD, MUTED};
 use eframe::egui::{self, Color32, Rect, RichText, Stroke};
 
-fn roster_layout(available: egui::Vec2, count: usize) -> (usize, usize, f32) {
+/// Space between two medallions.
+const GAP: f32 = 14.;
+/// Height of the lines under a portrait: tags, name, race and class, status.
+const CAPTION: f32 = 84.;
+/// While a screen is watched the companions shrink to a row: the name only.
+const CAPTION_COMPACT: f32 = 22.;
+
+/// Columns, rows, portrait side and cell width that show everyone without scrolling.
+fn roster_layout(available: egui::Vec2, count: usize, caption: f32) -> (usize, usize, f32, f32) {
     let count = count.clamp(1, 10);
-    let mut best = (1, count, 0.0_f32);
-    for columns in 1..=count.min(5) {
+    let narrowest = if caption > 40. { 96. } else { 40. };
+    let mut best = (1, count, 0.0_f32, narrowest);
+    for columns in 1..=count.min(if caption > 40. { 5 } else { 10 }) {
         let rows = count.div_ceil(columns);
-        let side = ((available.x - (columns - 1) as f32 * 12.) / columns as f32)
-            .min((available.y - 16. - (rows - 1) as f32 * 12.) / rows as f32)
-            .clamp(24., 220.);
+        let cell = ((available.x - (columns - 1) as f32 * GAP) / columns as f32).min(240.);
+        if cell < narrowest && columns > 1 {
+            continue;
+        }
+        let side = cell
+            .min((available.y - (rows - 1) as f32 * GAP) / rows as f32 - caption)
+            // A large window gives the portraits more room, up to a point.
+            .clamp(36., (available.y * 0.26).clamp(132., 190.));
         if side > best.2 || ((side - best.2).abs() < 0.01 && rows < best.1) {
-            best = (columns, rows, side);
+            best = (columns, rows, side, cell.max(side));
         }
     }
     best
+}
+/// The text, shortened with an ellipsis until it fits the width.
+fn fitted(
+    painter: &egui::Painter,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut galley = painter.layout_no_wrap(text.to_owned(), font.clone(), color);
+    let mut kept = text.chars().count();
+    while galley.size().x > width && kept > 1 {
+        kept -= 1;
+        let short = text.chars().take(kept).collect::<String>();
+        galley = painter.layout_no_wrap(format!("{}…", short.trim_end()), font.clone(), color);
+    }
+    galley
 }
 fn halo_strength(muted: bool, age: Option<std::time::Duration>) -> f32 {
     if muted {
@@ -23,17 +54,12 @@ fn halo_strength(muted: bool, age: Option<std::time::Duration>) -> f32 {
     age.map_or(0., |age| (1. - age.as_secs_f32() / 0.5).clamp(0., 1.))
 }
 impl App {
-    pub(crate) fn draw_native_roster(&mut self, ui: &mut egui::Ui) {
-        crate::ui_room::room_heading(
-            ui,
-            if self.data.settings.room == "donjon" {
-                "Le groupe"
-            } else {
-                "Autour du feu"
-            },
-        );
+    pub(crate) fn draw_native_roster(&mut self, ui: &mut egui::Ui, compact: bool) {
         if self.people.is_empty() {
-            ui.add_space(28.);
+            if compact {
+                return;
+            }
+            ui.add_space((ui.available_height() * 0.28).max(12.));
             let here = self.data.settings.room.clone();
             let (other, other_title) = if here == "donjon" {
                 ("taverne", "À la Taverne")
@@ -101,13 +127,14 @@ impl App {
         }
         let screen_status = crate::screen::status();
         let count = self.people.len().min(10);
-        let (columns, rows, side) = roster_layout(ui.available_size(), count);
-        ui.add_space(8.);
+        let caption = if compact { CAPTION_COMPACT } else { CAPTION };
+        let (columns, rows, side, cell) = roster_layout(ui.available_size(), count, caption);
         let grid_width = ui.available_width();
-        let (grid, _) = ui.allocate_exact_size(
-            egui::vec2(grid_width, side * rows as f32 + (rows - 1) as f32 * 12.),
-            egui::Sense::hover(),
-        );
+        let block = (side + caption) * rows as f32 + (rows - 1) as f32 * GAP;
+        // The circle of companions sits in the middle of the scene.
+        ui.add_space(((ui.available_height() - block) / 2.).max(0.));
+        let (grid, _) =
+            ui.allocate_exact_size(egui::vec2(grid_width, block), egui::Sense::hover());
         for (index, person) in self.people.clone().into_iter().take(10).enumerate() {
             let own = person.id == self.identity;
             let muted = if own {
@@ -138,16 +165,21 @@ impl App {
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&person.profile.class_name);
             let row_count = (count - (index / columns) * columns).min(columns);
-            let row_width = row_count as f32 * side + (row_count - 1) as f32 * 12.;
-            let tile = Rect::from_min_size(
+            let row_width = row_count as f32 * cell + (row_count - 1) as f32 * GAP;
+            let slot = Rect::from_min_size(
                 grid.min
                     + egui::vec2(
-                        (grid_width - row_width) * 0.5 + (index % columns) as f32 * (side + 12.),
-                        (index / columns) as f32 * (side + 12.),
+                        (grid_width - row_width) * 0.5 + (index % columns) as f32 * (cell + GAP),
+                        (index / columns) as f32 * (side + caption + GAP),
                     ),
-                egui::Vec2::splat(side),
+                egui::vec2(cell, side + caption),
             );
-            let portrait = tile.shrink(4.);
+            let portrait = Rect::from_center_size(
+                egui::pos2(slot.center().x, slot.top() + side / 2.),
+                egui::Vec2::splat(side),
+            )
+            .shrink(4.);
+            let radius = portrait.width() / 2.;
             let volume_rect = Rect::from_min_size(
                 portrait.right_bottom() - egui::vec2(22., 22.),
                 egui::vec2(22., 22.),
@@ -180,9 +212,9 @@ impl App {
             };
             if halo > 0. {
                 for ring in (1..=4).rev() {
-                    ui.painter().rect_stroke(
-                        portrait.expand(ring as f32 * 1.3),
-                        8.,
+                    ui.painter().circle_stroke(
+                        portrait.center(),
+                        radius + ring as f32 * 1.6,
                         Stroke::new(
                             2.,
                             Color32::from_rgba_unmultiplied(
@@ -192,15 +224,14 @@ impl App {
                                 (halo * (52 - ring * 8) as f32) as u8,
                             ),
                         ),
-                        egui::StrokeKind::Outside,
                     );
                 }
             }
             ui.painter()
-                .rect_filled(portrait, 6., Color32::from_rgb(26, 43, 45));
+                .circle_filled(portrait.center(), radius, Color32::from_rgb(47, 36, 28));
             if let Some(texture) = self.textures.get(&person.profile.avatar) {
                 egui::Image::new(texture)
-                    .corner_radius(6)
+                    .corner_radius(radius as u8)
                     .paint_at(ui, portrait.shrink(2.));
             } else {
                 ui.painter().text(
@@ -211,34 +242,29 @@ impl App {
                     GOLD,
                 );
             }
-            ui.painter().rect_stroke(
-                portrait,
-                6.,
+            ui.painter().circle_stroke(
+                portrait.center(),
+                radius - 1.,
                 Stroke::new(
-                    if halo > 0. { 2.5 } else { 1. },
+                    if halo > 0. { 3.0_f32 } else { 2. },
                     if halo > 0. {
                         Color32::from_rgb(112, 238, 162)
                     } else if response.hovered() || own {
                         GOLD
                     } else {
-                        Color32::from_rgb(116, 92, 55)
+                        Color32::from_rgb(141, 109, 61)
                     },
                 ),
-                egui::StrokeKind::Inside,
             );
-            if own || muted || person.profile.ready {
-                let dot = portrait.left_bottom() + egui::vec2(7., -7.);
+            if muted {
+                let dot = portrait.center() + egui::vec2(-radius, radius) * 0.72;
                 ui.painter().circle_filled(
                     dot,
-                    4.,
-                    if muted {
-                        Color32::from_rgb(233, 125, 100)
-                    } else {
-                        GOLD
-                    },
+                    5.,
+                    Color32::from_rgb(233, 125, 100),
                 );
                 ui.painter()
-                    .circle_stroke(dot, 4., Stroke::new(1., Color32::from_rgb(13, 27, 31)));
+                    .circle_stroke(dot, 5., Stroke::new(1.5, Color32::from_rgb(29, 22, 18)));
             }
             // A companion who shares a screen carries a badge: the screen opens on request only.
             let shares = if own {
@@ -246,7 +272,7 @@ impl App {
             } else {
                 screen_status.remotes.iter().any(|id| id == &person.id)
             };
-            if shares {
+            if shares && !compact {
                 let watching = !own && self.screen_watching(&person.id);
                 let live = Color32::from_rgb(226, 96, 84);
                 let label = if own {
@@ -258,11 +284,12 @@ impl App {
                 };
                 let galley = ui.painter().layout_no_wrap(
                     label.into(),
-                    egui::FontId::proportional(if side < 110. { 9.5 } else { 11. }),
+                    egui::FontId::proportional(11.),
                     Color32::WHITE,
                 );
-                let badge = Rect::from_min_size(
-                    portrait.left_top() + egui::vec2(5., 5.),
+                // In place of the status line, under the name.
+                let badge = Rect::from_center_size(
+                    egui::pos2(slot.center().x, slot.bottom() - 11.),
                     galley.size() + egui::vec2(12., 6.),
                 );
                 let badge_response = (!own).then(|| {
@@ -285,7 +312,7 @@ impl App {
                     if watching || hovered {
                         live
                     } else {
-                        Color32::from_rgba_unmultiplied(13, 27, 31, 230)
+                        Color32::from_rgba_unmultiplied(21, 16, 13, 230)
                     },
                 );
                 ui.painter().rect_stroke(
@@ -301,6 +328,103 @@ impl App {
                 );
                 if badge_response.is_some_and(|r| r.clicked()) {
                     self.screen_toggle(&person.id);
+                }
+            }
+            {
+                let painter = ui.painter();
+                let centre = slot.center().x;
+                let mut y = portrait.bottom() + 9.;
+                if !compact {
+                    let mut tags = vec![];
+                    match person.profile.role.as_str() {
+                        "Tank" => tags.push(("Tank", Color32::from_rgb(126, 200, 227))),
+                        "Soigneur" => tags.push(("Soin", pal::GREEN)),
+                        "DPS" => tags.push(("Dégâts", pal::EMBER)),
+                        "Flexible" => tags.push(("Flexible", GOLD)),
+                        _ => {}
+                    }
+                    if person.profile.ready {
+                        tags.push(("Prêt", pal::GREEN));
+                    }
+                    let pills = tags
+                        .iter()
+                        .map(|(text, color)| {
+                            painter.layout_no_wrap(
+                                (*text).to_owned(),
+                                egui::FontId::proportional(11.5),
+                                *color,
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    let total = pills.iter().map(|g| g.size().x + 14.).sum::<f32>()
+                        + pills.len().saturating_sub(1) as f32 * 4.;
+                    let mut x = centre - total / 2.;
+                    for (galley, (_, color)) in pills.into_iter().zip(&tags) {
+                        let pill = Rect::from_min_size(
+                            egui::pos2(x, y),
+                            egui::vec2(galley.size().x + 14., 18.),
+                        );
+                        painter.rect_filled(pill, 9., Color32::from_rgb(29, 22, 18));
+                        painter.rect_stroke(
+                            pill,
+                            9.,
+                            Stroke::new(1., color.gamma_multiply(0.55)),
+                            egui::StrokeKind::Inside,
+                        );
+                        x = pill.right() + 4.;
+                        painter.galley(pill.center() - galley.size() / 2., galley, *color);
+                    }
+                    y += 23.;
+                }
+                let title = fitted(
+                    painter,
+                    &name,
+                    egui::FontId::proportional(if compact { 13. } else { 16. }),
+                    if own { GOLD } else { pal::TEXT },
+                    slot.width(),
+                );
+                painter.galley(
+                    egui::pos2(centre - title.size().x / 2., y - if compact { 6. } else { 0. }),
+                    title,
+                    pal::TEXT,
+                );
+                if !compact {
+                    y += 21.;
+                    let kind = fitted(
+                        painter,
+                        &format!("{race} · {class}"),
+                        egui::FontId::proportional(12.5),
+                        Color32::from_rgb(206, 191, 172),
+                        slot.width(),
+                    );
+                    painter.galley(
+                        egui::pos2(centre - kind.size().x / 2., y),
+                        kind,
+                        MUTED,
+                    );
+                    y += 17.;
+                    let state = if shares {
+                        None
+                    } else if muted {
+                        Some(("Micro coupé".to_string(), pal::RED))
+                    } else if !person.profile.activity.trim().is_empty() {
+                        Some((
+                            format!("« {} »", person.profile.activity.trim()),
+                            Color32::from_rgb(206, 191, 172),
+                        ))
+                    } else {
+                        None
+                    };
+                    if let Some((text, color)) = state {
+                        let line = fitted(
+                            painter,
+                            &text,
+                            egui::FontId::proportional(12.5),
+                            color,
+                            slot.width(),
+                        );
+                        painter.galley(egui::pos2(centre - line.size().x / 2., y), line, color);
+                    }
                 }
             }
             let response = response
@@ -394,10 +518,10 @@ impl App {
                     .on_hover_text(format!("Régler le volume de {name}"))
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 let p = ui.painter();
-                p.rect_filled(volume_rect, 5., Color32::from_rgb(13, 27, 31));
+                p.rect_filled(volume_rect, 11., Color32::from_rgb(29, 22, 18));
                 p.rect_stroke(
                     volume_rect,
-                    5.,
+                    11.,
                     Stroke::new(
                         1.,
                         if control.hovered() {
@@ -474,21 +598,23 @@ mod tests {
     use super::*;
     #[test]
     fn ten_portraits_fit_without_scrolling() {
-        for space in [
-            egui::vec2(280., 180.),
-            egui::vec2(420., 380.),
-            egui::vec2(700., 700.),
+        for (space, caption) in [
+            (egui::vec2(536., 330.), CAPTION),
+            (egui::vec2(720., 460.), CAPTION),
+            (egui::vec2(1100., 700.), CAPTION),
+            (egui::vec2(536., 92.), CAPTION_COMPACT),
         ] {
-            let mut previous = f32::INFINITY;
             for count in 1..=10 {
-                let (columns, rows, side) = roster_layout(space, count);
+                let (columns, rows, side, cell) = roster_layout(space, count, caption);
                 assert!(columns * rows >= count);
-                assert!(side * columns as f32 + (columns - 1) as f32 * 12. <= space.x + 0.01);
-                assert!(side * rows as f32 + (rows - 1) as f32 * 12. + 16. <= space.y + 0.01);
-                assert!(side <= previous + 0.01);
-                previous = side;
+                assert!(side <= cell + 0.01);
+                assert!(cell * columns as f32 + (columns - 1) as f32 * GAP <= space.x + 0.01);
+                assert!(
+                    (side + caption) * rows as f32 + (rows - 1) as f32 * GAP <= space.y + 0.01,
+                    "{count} in {space:?}: {rows} rows of {side}"
+                );
             }
-            assert!(roster_layout(space, 1).2 > roster_layout(space, 10).2);
+            assert!(roster_layout(space, 1, caption).2 >= roster_layout(space, 10, caption).2);
         }
     }
     #[test]

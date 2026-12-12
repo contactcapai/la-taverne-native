@@ -164,11 +164,11 @@ impl App {
         }
     }
 }
-fn panel()->egui::Frame {egui::Frame::new().fill(Color32::from_rgb(24,43,45)).corner_radius(8).inner_margin(10)}
+fn panel()->egui::Frame {egui::Frame::new().fill(Color32::from_rgb(46, 35, 27)).corner_radius(8).inner_margin(10)}
 fn date_label(timestamp:i64)->String {
     if timestamp<=0 {return "Date du relevé inconnue".into();}
     chrono::DateTime::from_timestamp(timestamp,0).map(|d|format!("Dernier relevé : {}",d.with_timezone(&chrono::Local).format("%d/%m/%Y à %H:%M"))).unwrap_or_else(||"Date du relevé inconnue".into())
 }
 fn status_label(s:&str)->&str {match s {"done"=>"Terminée","active"=>"En cours","todo"=>"À préparer",_=>"État inconnu"}}
 fn slot_label(slot:u32)->&'static str {match slot {1=>"Tête",2=>"Cou",3=>"Épaules",4=>"Chemise",5=>"Torse",6=>"Taille",7=>"Jambes",8=>"Pieds",9=>"Poignets",10=>"Mains",11|12=>"Anneau",13|14=>"Bijou",15=>"Dos",16=>"Main droite",17=>"Main gauche",18=>"À distance",19=>"Tabard",_=>"Objet"}}
-fn portrait_key(race:&str,class:&str)->&'static str {match(race,class) {("Orc","Démoniste")=>"orc-warlock",("Orc","Guerrier")=>"orc-warrior",("Tauren","Druide")=>"tauren-druid",("Éolide","Chaman")=>"eolide-shaman",("Troll","Chasseur")=>"troll-hunter",("Mort-vivant","Voleur")=>"undead-rogue",_=>"emblem"}}
+pub(crate) fn portrait_key(race:&str,class:&str)->&'static str {match(race,class) {("Orc","Démoniste")=>"orc-warlock",("Orc","Guerrier")=>"orc-warrior",("Tauren","Druide")=>"tauren-druid",("Éolide","Chaman")=>"eolide-shaman",("Troll","Chasseur")=>"troll-hunter",("Mort-vivant","Voleur")=>"undead-rogue",_=>"emblem"}}

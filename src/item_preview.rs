@@ -34,7 +34,7 @@ impl Ink {
     fn color(self) -> Color32 {
         match self {
             Self::Normal => Color32::from_rgb(230, 234, 222),
-            Self::Gray => Color32::from_rgb(168, 180, 177),
+            Self::Gray => Color32::from_rgb(190, 174, 152),
             Self::White => Color32::from_rgb(243, 241, 234),
             Self::Green => Color32::from_rgb(130, 224, 149),
             Self::Blue => Color32::from_rgb(123, 186, 255),

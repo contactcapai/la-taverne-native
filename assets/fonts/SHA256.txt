@@ -7,3 +7,6 @@ Algorithm : SHA256
 Hash      : D636E4683231F931EDA222D588E944D082BFD3BDBA02F928BEE461C0F185B251
 Path      : E:\gpt work\01-Projets\PERSO-Tchat-Vocal-WOW\rust-native\assets\fonts\Lato-Regular.ttf
 
+Algorithm : SHA256
+Hash      : 8FAB634196007AFCA839F1E5A6FB300976DAFF55D8528B590EF032F01B14EA10
+Path      : E:\gpt work\01-Projets\PERSO-Tchat-Vocal-WOW\rust-native\assets\fonts\AlegreyaSans-Regular.ttf

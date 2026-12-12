@@ -3,9 +3,9 @@ use crate::{
     file_picker::PickerKind, item_preview::NativeItemPreviews, remote_images::RemoteImages,
 };
 use egui::{Color32, RichText, Vec2};
-const GOLD: Color32 = Color32::from_rgb(218, 178, 101);
-const MUTED: Color32 = Color32::from_rgb(157, 177, 172);
-const PANEL: Color32 = Color32::from_rgb(24, 43, 45);
+const GOLD: Color32 = Color32::from_rgb(233, 196, 119);
+const MUTED: Color32 = Color32::from_rgb(185, 168, 146);
+const PANEL: Color32 = Color32::from_rgb(46, 35, 27);
 #[derive(Default)]
 pub(super) struct View {
     tab: usize,
@@ -105,7 +105,7 @@ fn panel() -> egui::Frame {
         .fill(PANEL)
         .corner_radius(10)
         .inner_margin(12)
-        .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(64, 83, 78)))
+        .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(91, 73, 58)))
 }
 pub(super) fn display_name(source: &Source, s: &Snapshot) -> String {
     // The current export records UnitFullName's first value only. The saved-variable
@@ -272,6 +272,10 @@ impl AddonPanel {
     pub fn show_legacy(&self) -> bool {
         self.view.page == 4
     }
+    /// Render checks only.
+    pub(crate) fn preview_planner(&mut self) {
+        self.view.planner.preview();
+    }
     pub(crate) fn preview_tab(&mut self, index: usize) {
         self.view.page = if index < 3 {
             1
@@ -291,82 +295,62 @@ impl AddonPanel {
         let mut browse = None;
         let mut apply = None;
         self.view.previews.poll();
-        let height = (ui.available_height() - if self.view.page == 4 { 38. } else { 0. }).max(260.);
-        let side = if ui.available_width() < 780. {
-            155.
-        } else {
-            205.
-        };
-        ui.horizontal_top(|ui|{
-            ui.allocate_ui_with_layout(Vec2::new(side,height),egui::Layout::top_down(egui::Align::Min),|ui|{
-                ui.set_width(side);
-                ui.heading(RichText::new("AVENTURES").color(GOLD));
-                if height > 600. {ui.small("Votre compagnie, au même endroit");}
-                ui.add_space(12.);
-                for (index,label) in [(0,"Tous mes personnages"),(2,"Donjons et quêtes"),(3,"Calendrier des sorties"),(4,"Connexion et réglages")] {
-                    if ui.add_sized([side,if height<600. {28.}else{32.}],egui::Button::new(label).selected(self.view.page==index)).clicked(){self.view.page=index;}
+        // The notebook's own tabs, then one scrolling page.
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Carnet d’aventures").font(crate::ui_theme::fantasy_font(24.)).color(GOLD));
+            ui.add_space(8.);
+            for (index, label) in [(0, "Mes personnages"), (2, "Donjons et quêtes"), (3, "Calendrier des sorties"), (4, "Connexion et réglages")] {
+                let on = self.view.page == index || (index == 0 && self.view.page == 1);
+                if ui.add(egui::Button::new(label).selected(on).corner_radius(16)).clicked() {
+                    self.view.page = index;
                 }
-                ui.add_space(12.);ui.separator();
-                ui.strong(format!("MES PERSONNAGES · {}",self.saved.sources.len()));
-                ui.add(egui::TextEdit::singleline(&mut self.view.roster_search).hint_text("Nom, classe ou métier…").desired_width(side));
-                ui.add_space(6.);
-                let query=self.view.roster_search.to_lowercase();
-                let mut sources=self.saved.sources.clone();
-                sources.sort_by_key(|s|(self.saved.main.as_ref()!=Some(&s.path),s.snapshot.as_ref().map(|s|s.name.clone()).unwrap_or_default()));
-                egui::ScrollArea::vertical().id_salt("adventure-roster").max_height(ui.available_height().max(70.)).show(ui,|ui|{
-                    for source in sources {
-                        if let Some(s)=&source.snapshot {
-                            if !format!("{} {} {}",display_name(&source,s),s.class_name,s.professions.iter().map(|p|p.name.as_str()).collect::<Vec<_>>().join(" ")).to_lowercase().contains(&query){continue}
-                            let main=self.saved.main.as_ref()==Some(&source.path);
-                            let label=format!("{}{}\n{} · niv. {}",if main{"★ "}else{""},display_name(&source,s),s.class_name,s.level);
-                            let response=ui.add_sized([side,if height<600. {44.}else{54.}],egui::Button::new(label).wrap().selected(self.selected.as_ref()==Some(&source.path)));
-                            if response.clicked(){self.selected=Some(source.path.clone());self.view.page=1;self.search.clear();}
-                            response.on_hover_text(format!("{} · {}",s.race,age(s)));
-                        }else{ui.colored_label(GOLD,source.path.parent().and_then(|p|p.parent()).and_then(|p|p.file_name()).unwrap_or_default().to_string_lossy());ui.small(&source.error);}
-                    }
-                });
-            });
-            ui.separator();
-            let width=ui.available_width().max(250.);
-            ui.allocate_ui_with_layout(Vec2::new(width,height),egui::Layout::top_down(egui::Align::Min),|ui|{
-                ui.set_width(width);
+            }
+        });
+        ui.add_space(6.);
+        let height = ui.available_height().max(200.);
+        let width = ui.available_width().max(250.);
+        {
+            {
                 egui::ScrollArea::vertical().id_salt(("adventure-content",self.view.page)).auto_shrink([false,false]).max_height(height).show(ui,|ui|{
                     ui.set_width((width-12.).max(230.));
                     match self.view.page {
-                        0=>{
-                            if let Some(kind)=self.installation_controls(ui,picker_busy) { browse=Some(kind); }
-                            ui.heading("Vos personnages et rerolls");
-                            ui.label(RichText::new("Choisissez votre prochaine aventure.").color(MUTED));
-                            ui.add_space(8.);
-                            ui.horizontal_wrapped(|ui|{
-                                if ui.add_enabled(!picker_busy,egui::Button::new("+ Connecter mes personnages")).clicked(){browse=Some(PickerKind::WowFolder);}
-                                if ui.add_enabled(self.worker.is_none()&&self.discovery.is_none(),egui::Button::new("Actualiser les relevés")).clicked(){self.refresh_or_discover();}
-                            });
-                            if self.worker.is_some()||self.discovery.is_some(){ui.spinner();}
-                            if !self.status.is_empty(){ui.colored_label(GOLD,&self.status);}
-                            ui.add_space(12.);
-                            let elsewhere=self.elsewhere();
-                            if self.saved.sources.is_empty(){panel().show(ui,|ui|{ui.strong("Bienvenue dans votre carnet d’aventures");ui.label("Activez La Taverne en jeu, cliquez sur sa chope puis sur Actualiser. Connectez ensuite le dossier de WoW ici.");ui.small("Chaque reroll apparaît après son premier relevé en jeu.");if elsewhere.is_empty(){ui.small("Déjà des personnages publiés depuis un autre PC ? Collez votre clé de groupe dans Réglages → Mémoire du groupe : ils reviennent ici avec leurs métiers et leurs recettes.");}});ui.add_space(8.);}
-                            let mut sources=self.saved.sources.clone(); sources.sort_by_key(|s|(self.saved.main.as_ref()!=Some(&s.path),s.snapshot.as_ref().map(|s|s.name.clone()).unwrap_or_default()));
-                            let count=if ui.available_width()>720. {2}else{1};
-                            for row in sources.chunks(count) {
-                                ui.columns(count,|cols|{for (i,source) in row.iter().enumerate(){self.roster_card(&mut cols[i],source);}});
+                        0|1=>{
+                            if self.character_cards(ui) && !picker_busy { browse=Some(PickerKind::WowFolder); }
+                            ui.add_space(10.);
+                            if self.view.page==1 {
+                                let chosen=self.selected.clone().filter(|path|self.saved.sources.iter().any(|s|&s.path==path));
+                                if let Some(path)=chosen {
+                                    ui.horizontal_wrapped(|ui|{
+                                        if ui.button("Préparer un donjon").clicked(){self.view.page=2;}
+                                        if self.saved.main.as_ref()!=Some(&path) && ui.button("Définir comme principal").clicked(){self.saved.main=Some(path.clone());self.save();}
+                                    });
+                                }
+                                apply=self.draw_character_detail(ui,card);
+                            } else {
+                                if let Some(kind)=self.installation_controls(ui,picker_busy) { browse=Some(kind); }
+                                ui.horizontal_wrapped(|ui|{
+                                    if ui.add_enabled(self.worker.is_none()&&self.discovery.is_none(),egui::Button::new("Actualiser les relevés")).clicked(){self.refresh_or_discover();}
+                                    if self.worker.is_some()||self.discovery.is_some(){ui.spinner();}
+                                    if !self.status.is_empty(){ui.colored_label(GOLD,&self.status);}
+                                });
                                 ui.add_space(8.);
-                            }
-                            self.view.alts.poll(self.saved.wow_folder.as_deref());
-                            self.draw_alts(ui);
-                            if !elsewhere.is_empty(){
-                                ui.add_space(4.);
-                                ui.heading("Retrouvés dans la mémoire du groupe");
-                                ui.label(RichText::new("Publiés depuis un autre PC avec votre clé de groupe. Métiers et recettes sont disponibles dans l’Atelier ; l’équipement et les sacs restent sur le PC d’origine.").color(MUTED));
-                                ui.add_space(8.);
-                                for row in elsewhere.chunks(count) {
-                                    ui.columns(count,|cols|{for (i,character) in row.iter().enumerate(){self.elsewhere_card(&mut cols[i],character);}});
+                                let elsewhere=self.elsewhere();
+                                if self.saved.sources.is_empty(){panel().show(ui,|ui|{ui.strong("Bienvenue dans votre carnet d’aventures");ui.label("Activez La Taverne en jeu, cliquez sur sa chope puis sur Actualiser. Connectez ensuite le dossier de WoW ici.");ui.small("Chaque reroll apparaît après son premier relevé en jeu.");if elsewhere.is_empty(){ui.small("Déjà des personnages publiés depuis un autre PC ? Collez votre clé de groupe dans Réglages → Mémoire du groupe : ils reviennent ici avec leurs métiers et leurs recettes.");}});ui.add_space(8.);}
+                                self.view.alts.poll(self.saved.wow_folder.as_deref());
+                                self.draw_alts(ui);
+                                if !elsewhere.is_empty(){
+                                    let count=if ui.available_width()>1100. {3}else if ui.available_width()>720. {2}else{1};
+                                    ui.add_space(4.);
+                                    ui.heading("Retrouvés dans la mémoire du groupe");
+                                    ui.label(RichText::new("Publiés depuis un autre PC avec votre clé de groupe. Métiers et recettes sont disponibles dans l’Atelier ; l’équipement et les sacs restent sur le PC d’origine.").color(MUTED));
                                     ui.add_space(8.);
+                                    for row in elsewhere.chunks(count) {
+                                        ui.columns(count,|cols|{for (i,character) in row.iter().enumerate(){self.elsewhere_card(&mut cols[i],character);}});
+                                        ui.add_space(8.);
+                                    }
                                 }
                             }
                         }
-                        1=>{apply=self.draw_character_detail(ui,card);}
                         2=>self.draw_dungeons(ui),
                         3=>{
                             let chars=self.saved.sources.iter().filter_map(|src|src.snapshot.as_ref().map(|s|(display_name(src,s),format!("{}:{}",s.realm,s.guid),s.level))).collect::<Vec<_>>();
@@ -394,54 +378,109 @@ impl AddonPanel {
                         }
                     }
                 });
-            });
-        });
+            }
+        }
         (browse, apply)
     }
-    fn roster_card(&mut self, ui: &mut egui::Ui, source: &Source) {
-        let Some(s) = &source.snapshot else { return };
-        panel().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.set_min_height(190.);
-            ui.horizontal(|ui| {
-                self.view
-                    .portrait(ui, &s.class_name, &s.race, Vec2::splat(48.));
-                ui.vertical(|ui| {
-                    ui.strong(RichText::new(display_name(source, s)).size(19.).color(GOLD));
-                    ui.label(format!("{} · niveau {}", s.class_name, s.level));
-                    ui.small(if self.saved.main.as_ref() == Some(&source.path) {
-                        "PERSONNAGE PRINCIPAL"
-                    } else if self.saved.main.is_some() {
-                        "REROLL"
-                    } else {
-                        "PERSONNAGE"
-                    });
-                });
-            });
-            ui.small(format!(
-                "{} objets équipés · {} piles · {} métiers",
-                s.equipment.len(),
-                s.bags.len(),
-                s.professions.len()
-            ));
-            ui.small(RichText::new(age(s)).color(MUTED));
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Voir la fiche").clicked() {
+    /// The player's characters as cards. Returns true when « connect a character » was clicked.
+    fn character_cards(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut connect = false;
+        let mut sources = self.saved.sources.clone();
+        sources.sort_by_key(|s| {
+            (
+                self.saved.main.as_ref() != Some(&s.path),
+                s.snapshot.as_ref().map(|s| s.name.clone()).unwrap_or_default(),
+            )
+        });
+        if sources.len() > 8 {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.view.roster_search)
+                    .hint_text("Nom, classe ou métier…")
+                    .desired_width(240.),
+            );
+            ui.add_space(6.);
+        } else {
+            self.view.roster_search.clear();
+        }
+        let query = self.view.roster_search.to_lowercase();
+        let size = Vec2::new(176., 176.);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(12., 12.);
+            for source in sources {
+                let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+                let Some(s) = &source.snapshot else {
+                    ui.painter().rect_filled(rect, 12., PANEL);
+                    let mut inside = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(rect.shrink(10.))
+                            .layout(egui::Layout::top_down(egui::Align::Center)),
+                    );
+                    inside.add(egui::Label::new(RichText::new(source.path.parent().and_then(|p| p.parent()).and_then(|p| p.file_name()).unwrap_or_default().to_string_lossy()).color(GOLD)).selectable(false).wrap());
+                    inside.add(egui::Label::new(RichText::new(&source.error).small()).selectable(false).wrap());
+                    continue;
+                };
+                let name = display_name(&source, s);
+                if !format!("{} {} {}", name, s.class_name, s.professions.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(" ")).to_lowercase().contains(&query) {
+                    continue;
+                }
+                let chosen = self.view.page == 1 && self.selected.as_ref() == Some(&source.path);
+                let lit = response.hovered() || response.has_focus();
+                ui.painter().rect_filled(
+                    rect,
+                    12.,
+                    if chosen { Color32::from_rgb(59, 45, 35) } else if lit { Color32::from_rgb(53, 40, 31) } else { PANEL },
+                );
+                ui.painter().rect_stroke(
+                    rect,
+                    12.,
+                    egui::Stroke::new(if chosen { 1.6_f32 } else { 1. }, if chosen || lit { GOLD } else { Color32::from_rgb(91, 73, 58) }),
+                    egui::StrokeKind::Inside,
+                );
+                let mut inside = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(rect.shrink(10.))
+                        .layout(egui::Layout::top_down(egui::Align::Center)),
+                );
+                inside.spacing_mut().item_spacing.y = 3.;
+                self.view.portrait(&mut inside, &s.class_name, &s.race, Vec2::splat(72.));
+                inside.add(egui::Label::new(RichText::new(&name).size(16.).color(GOLD)).selectable(false).truncate());
+                inside.add(egui::Label::new(RichText::new(format!("Niv. {} · {} · {}", s.level, s.race, s.class_name)).size(12.5).color(MUTED)).selectable(false).truncate());
+                let rank = if self.saved.main.as_ref() == Some(&source.path) {
+                    "Principal"
+                } else if self.saved.main.is_some() {
+                    "Reroll"
+                } else {
+                    "Personnage"
+                };
+                inside.add(egui::Label::new(RichText::new(rank).size(12.).color(if rank == "Principal" { GOLD } else { MUTED })).selectable(false));
+                if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{} · {}", s.race, age(s))).clicked() {
                     self.selected = Some(source.path.clone());
                     self.view.page = 1;
+                    self.search.clear();
                 }
-                if ui.button("Préparer un donjon").clicked() {
-                    self.selected = Some(source.path.clone());
-                    self.view.page = 2;
-                }
-            });
-            if self.saved.main.as_ref() != Some(&source.path)
-                && ui.small_button("Définir comme principal").clicked()
-            {
-                self.saved.main = Some(source.path.clone());
-                self.save();
+            }
+            let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+            let lit = response.hovered() || response.has_focus();
+            ui.painter().rect_stroke(
+                rect,
+                12.,
+                egui::Stroke::new(1., if lit { GOLD } else { Color32::from_rgb(91, 73, 58) }),
+                egui::StrokeKind::Inside,
+            );
+            let mut inside = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect.shrink(12.))
+                    .layout(egui::Layout::top_down(egui::Align::Center)),
+            );
+            inside.add_space(30.);
+            inside.add(egui::Label::new(RichText::new("+").size(30.).color(MUTED)).selectable(false));
+            inside.add(egui::Label::new(RichText::new("Connecter un personnage").color(if lit { GOLD } else { Color32::from_rgb(244, 234, 219) })).selectable(false).wrap());
+            inside.add(egui::Label::new(RichText::new("Il apparaît après son premier relevé en jeu").size(12.).color(MUTED)).selectable(false).wrap());
+            if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                connect = true;
             }
         });
+        connect
     }
     /// A character of the player known only through the group memory.
     fn elsewhere_card(&mut self, ui: &mut egui::Ui, c: &crate::group::Character) {
@@ -511,7 +550,7 @@ impl AddonPanel {
                     }
                 } else {
                     ui.strong("Choisissez un personnage");
-                    ui.label("Cliquez sur un personnage dans la liste de gauche, ou revenez à la vue d’ensemble.");
+                    ui.label("Cliquez sur un personnage ci-dessus.");
                     if ui.button("Voir tous mes personnages").clicked() {
                         self.view.page = 0;
                     }
@@ -1069,7 +1108,7 @@ impl AddonPanel {
             });
             for o in &q.objectives {
                 ui.small(RichText::new(format!("      {} {}", if o.done { "✓" } else { "•" }, o.text)).color(
-                    if o.done { MUTED } else { Color32::from_rgb(215, 222, 214) },
+                    if o.done { MUTED } else { Color32::from_rgb(229, 217, 201) },
                 ));
             }
         }
@@ -1364,7 +1403,7 @@ impl View {
             return;
         }
         ui.painter()
-            .rect_filled(rect, 5., Color32::from_rgb(15, 31, 34));
+            .rect_filled(rect, 5., Color32::from_rgb(33, 25, 20));
         if let Some(url) = self.previews.icon_url(item.id) {
             // A child that takes no room in the row: the cell is already allocated (a scope
             // would allocate again and push every following item a little lower).

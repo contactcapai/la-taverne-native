@@ -3,7 +3,7 @@
 Ce fichier est la seule vue d'ensemble. Il est mis à jour à chaque commit qui change l'état d'une brique.
 Les `NOUVEAUTES-x.md` gardent le détail de chaque version.
 
-Dernière mise à jour : 1er décembre 2026.
+Dernière mise à jour : 12 décembre 2026.
 
 ## Échelle d'état
 
@@ -16,8 +16,9 @@ Dernière mise à jour : 1er décembre 2026.
 | Version | Contenu | Branche / PR | Serveur | Client chez les amis |
 |---|---|---|---|---|
 | 0.6.0 | mémoire du groupe | `main` | déployé | **publiée** (dernière version distribuée) |
-| 0.7.0 | partage d'écran, présence dans les salons | PR contactcapai/la-taverne-native#1, ouverte | déployé (`native-20261129-r1`) | **pas publiée** : la clé de signature n'est pas sur le portable |
-| 0.8.0 | Grimoire (empilé sur la 0.7) | PR contactcapai/la-taverne-native#2, ouverte | déployé (`native-20261130-r3`, puis Codex `native-20261201-r1`) | pas publiée ; numéro de version de l'appli encore 0.7.0 |
+| 0.7.0 | partage d'écran, présence dans les salons | PR contactcapai/la-taverne-native#1, ouverte | déployé (`native-20261129-r1`) | publiée dans la 0.8.0 (12/12) |
+| 0.8.0 | Grimoire (empilé sur la 0.7) | PR contactcapai/la-taverne-native#2, ouverte | déployé (`native-20261130-r3`, puis Codex `native-20261201-r1`) | publiée le 12 décembre 2026, compilée et signée sur le PC fixe ; l'exe n'a pas été lancé avant publication |
+| 1.0.0 | refonte de l'interface « Le Feu de camp » ([NOUVEAUTES-1.0.0.md](NOUVEAUTES-1.0.0.md)) | `feature/1.0.0-feu-de-camp` | inchangé | **publiée le 12 décembre 2026** (dernière version distribuée) ; vérifiée sur captures, pas essayée à la souris avant publication |
 | Addon 0.6.2 | relevé complet | dans la 0.8 | — | pas publié ; 0.6.1 essayée en jeu, 0.6.2 seulement testée hors jeu |
 | Taverne web | La Taverne dans un navigateur | branche `docs/cadrage-taverne-web` | — | cadré seulement |
 
@@ -30,6 +31,7 @@ Dernière mise à jour : 1er décembre 2026.
 | Jukebox partagé (YouTube) | publié | groupe | — |
 | Outils du jukebox hors de l'exe (téléchargés une fois, au premier usage) | **testé + outils déposés sur le serveur** (1/12) | groupe | exe 217 → 85 Mo ; voir « Allègement » ci-dessous |
 | Discussion + images | publié | groupe | — |
+| **Fil du salon compact** (12/12) : une ligne par message (heure, nom en couleur, texte), arrivées et départs en ligne discrète, séparateurs de jour ; recherche, filtre et menu sur la ligne du titre ; saisie sur une ligne avec menu « + » (image, capture, objet WoW) ; bannière réduite à 72 px, barres haute et basse amincies ; textes d’aide grisés partout ; fenêtres de réglages sans repli, tenues entre les deux barres | **codé, 227 tests OK, vu sur les 35 captures hors ligne** (1250×820 et 940×640) ; pas commité, pas publié | groupe | jamais essayé dans un vrai salon connecté ; captures dans `livrables/ux-salon-2026-12-12` |
 | Calendrier du groupe, rappels, annonces Discord | publié | groupe | — |
 | **Calendrier des raids** : sorties de 5, 10, 20 ou 40, rôles réglables (composition par défaut 2/3/5, 3/5/12, 5/10/25), inscription « Je viens », « Peut-être » ou « Remplaçant », composition affichée (Tank 1/2…). Les clients 0.7 et avant reçoivent une vue compatible (sorties de 5, inscrits fermes) | **serveur déployé** (`native-20261201-r2`, 1/12) ; client à publier | groupe | les amis ne voient les raids qu’après la mise à jour du client ; sorties récurrentes pas faites ; retour arrière du serveur : un calendrier avec un raid empêcherait une ancienne API de démarrer (voir STATUT, déploiement) |
 | Carnet d'aventures (fiches perso, sacs, équipement, quêtes Dungeon Journal) | publié | groupe | chacun ne voit que ses propres persos en détail |
