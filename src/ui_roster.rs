@@ -256,6 +256,11 @@ impl App {
                     },
                 ),
             );
+            if self.skin() == crate::ui_season::Skin::Noel {
+                if let Some(bonnet) = self.textures.get("bonnet-noel") {
+                    crate::ui_season::bonnet(ui, bonnet, portrait.center(), radius);
+                }
+            }
             if muted {
                 let dot = portrait.center() + egui::vec2(-radius, radius) * 0.72;
                 ui.painter().circle_filled(

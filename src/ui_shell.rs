@@ -252,7 +252,7 @@ impl App {
     pub(crate) fn draw_page(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
         // The room stays behind, dimmed: the page belongs to the same place.
-        if let Some(texture) = self.textures.get(&self.data.settings.room) {
+        if let Some(texture) = self.room_texture(&self.data.settings.room) {
             let size = texture.size_vec2();
             let scale = (rect.width() / size.x).max(rect.height() / size.y);
             ui.painter_at(rect).image(
@@ -331,6 +331,15 @@ impl App {
             .exact_height(ui_theme::TOP_BAR)
             .frame(ui_theme::bar_frame())
             .show(ctx, |ui| {
+                let bar = ui.max_rect().expand2(egui::vec2(16., 0.));
+                if self.skin() == crate::ui_season::Skin::Noel {
+                    // Before the tabs, so that nothing of theirs is ever covered.
+                    crate::ui_season::garland(
+                        &ui.painter().with_clip_rect(bar),
+                        bar,
+                        self.season_clock(ctx, false),
+                    );
+                }
                 ui.spacing_mut().item_spacing.x = 6.;
                 let roomy = ui.available_width() >= 1040.;
                 ui.horizontal_centered(|ui| {
@@ -442,6 +451,10 @@ impl App {
             .frame(ui_theme::bar_frame())
             .show(ctx, |ui| {
                 let full = ui.max_rect();
+                if self.skin() == crate::ui_season::Skin::Noel {
+                    let bar = full.expand2(egui::vec2(16., 0.));
+                    crate::ui_season::snow_ledge(&ui.painter().with_clip_rect(bar), bar);
+                }
                 let joined = self.network.is_some();
                 let join_label = if joined {
                     "Quitter"

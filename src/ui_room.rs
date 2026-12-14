@@ -53,7 +53,7 @@ impl App {
         let rect = ui.max_rect();
         let room = self.data.settings.room.clone();
         let painter = ui.painter_at(rect);
-        if let Some(texture) = self.textures.get(&room) {
+        if let Some(texture) = self.room_texture(&room) {
             let size = texture.size_vec2();
             let scale = (rect.width() / size.x).max(rect.height() / size.y);
             let shown = rect.size() / scale / size;
@@ -78,6 +78,9 @@ impl App {
             shade.add_triangle(i, i + 3, i + 2);
         }
         painter.add(egui::Shape::mesh(shade));
+        if self.skin() == crate::ui_season::Skin::Noel {
+            crate::ui_season::snow(&painter, rect, self.season_clock(ui.ctx(), true));
+        }
 
         let inner = rect.shrink2(egui::vec2(22., 14.));
         let mut content = ui.new_child(

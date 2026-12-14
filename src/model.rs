@@ -208,6 +208,8 @@ pub struct Settings {
     pub remote_volumes: BTreeMap<String, f32>,
     pub reduced_motion: bool,
     pub character_sort: String,
+    /// "auto" follows the calendar, "off" shows none, otherwise the name of a skin.
+    pub season_skin: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -257,6 +259,7 @@ impl Default for Settings {
             remote_volumes: BTreeMap::new(),
             reduced_motion: false,
             character_sort: "main".into(),
+            season_skin: "auto".into(),
         }
     }
 }

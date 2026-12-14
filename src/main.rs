@@ -43,6 +43,7 @@ mod ui_friend;
 mod ui_jukebox;
 mod ui_room;
 mod ui_screen;
+mod ui_season;
 mod ui_shell;
 mod ui_roster;
 mod ui_splash;
@@ -382,6 +383,19 @@ impl App {
                 "donjon",
                 include_bytes!("../assets/fantasy-original/dungeon.png").as_slice(),
             ),
+            // Seasonal pictures of a room are named after it: see `App::room_texture`.
+            (
+                "taverne-noel",
+                include_bytes!("../assets/fantasy-original/tavern-noel.jpg").as_slice(),
+            ),
+            (
+                "bonnet-noel",
+                include_bytes!("../assets/fantasy-original/bonnet-noel.png").as_slice(),
+            ),
+            (
+                "donjon-noel",
+                include_bytes!("../assets/fantasy-original/dungeon-noel.jpg").as_slice(),
+            ),
             (
                 "orc-warrior",
                 include_bytes!("../assets/avatars/orc-warrior.jpg").as_slice(),
@@ -408,10 +422,12 @@ impl App {
             ),
         ] {
             if let Ok(img) = image::load_from_memory(bytes) {
-                let img = if key == "taverne" || key == "donjon" {
+                let img = if key.starts_with("taverne") || key.starts_with("donjon") {
                     img.thumbnail(1280, 1280)
                 } else if key == "tavern-emblem" {
                     img.thumbnail(512, 512)
+                } else if key == "bonnet-noel" {
+                    img.thumbnail(256, 256)
                 } else {
                     img.thumbnail(128, 128)
                 };
@@ -1673,6 +1689,9 @@ fn option_label(value: &str) -> &str {
         "main" => "Main en premier",
         "name" => "Nom",
         "level" => "Niveau",
+        "auto" => "Selon la saison",
+        "off" => "Aucun décor",
+        "noel" => "Noël",
         "door" => "Pousser la porte",
         "hero" => "Entrée héroïque",
         "sneak" => "Arrivée discrète",
@@ -1769,10 +1788,16 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
             }
         }
+        let skin = self.skin();
+        let backdrop = self
+            .room_texture("taverne")
+            .unwrap_or(&self.textures["taverne"])
+            .clone();
         if self.splash.show(
             ctx,
-            &self.textures["taverne"],
+            &backdrop,
             &self.textures["tavern-emblem"],
+            skin,
         ) {
             return;
         }
@@ -2270,6 +2295,24 @@ impl App {
                                     0.0..=1.,
                                 )
                                 .text("Ambiance"),
+                            );
+                            ui_theme::section_heading(ui, "Le décor de saison");
+                            select(
+                                ui,
+                                "season-skin",
+                                &mut self.data.settings.season_skin,
+                                &ui_season::CHOICES,
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "« Selon la saison » : la neige et les lumières de Noël, du 1er décembre au 6 janvier.",
+                                )
+                                .size(13.)
+                                .color(MUTED),
+                            );
+                            ui.checkbox(
+                                &mut self.data.settings.reduced_motion,
+                                "Décor immobile, sans animation",
                             );
                             ui_theme::section_heading(ui, "Les allées et venues");
                             ui.checkbox(
