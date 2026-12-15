@@ -62,6 +62,34 @@ pub const ALL: &[Avatar] = &[
     avatar!("undead", "warrior", true, "undead-warrior-female"),
     avatar!("undead", "warrior", false, "undead-warrior-male"),
 ];
+impl Avatar {
+    /// « Troll · Chasseur · femme », for the tooltip of the portrait picker.
+    pub fn label(&self) -> String {
+        let race = match self.race {
+            "orc" => "Orc",
+            "tauren" => "Tauren",
+            "troll" => "Troll",
+            "undead" => "Mort-vivant",
+            _ => "Éolide",
+        };
+        let class = match self.class {
+            "warrior" => "Guerrier",
+            "paladin" => "Paladin",
+            "hunter" => "Chasseur",
+            "rogue" => "Voleur",
+            "priest" => "Prêtre",
+            "shaman" => "Chaman",
+            "mage" => "Mage",
+            "warlock" => "Démoniste",
+            _ => "Druide",
+        };
+        format!("{race} · {class} · {}", if self.female { "femme" } else { "homme" })
+    }
+    /// The six first portraits travel by name; every client and the server know them.
+    pub fn known_by_name(&self) -> bool {
+        !self.key.ends_with("-male") && !self.key.ends_with("-female")
+    }
+}
 /// The game's race, as its language-independent token or its French name of either gender.
 fn race(name: &str) -> Option<(&'static str, bool)> {
     Some(match name.to_lowercase().as_str() {

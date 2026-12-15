@@ -61,7 +61,7 @@ impl App {
         for avatar in avatars {
             if self.textures.contains_key(&avatar)
                 || avatar.len() > 15000
-                || self.textures.len() > 80
+                || self.textures.len() > 160
             {
                 continue;
             }
@@ -97,6 +97,42 @@ impl App {
     }
 }
 
+/// What a built-in portrait is shared as. The six first go by name. The later ones go as a
+/// small picture, like an imported portrait: clients and servers older than them check the name
+/// against their own list and would refuse an unknown one.
+pub(crate) fn shared_portrait(avatar: &'static crate::avatars::Avatar) -> &'static str {
+    if avatar.known_by_name() {
+        return avatar.key;
+    }
+    static SHARED: std::sync::OnceLock<Vec<(&'static str, String)>> = std::sync::OnceLock::new();
+    SHARED
+        .get_or_init(|| {
+            crate::avatars::ALL
+                .iter()
+                .filter(|a| !a.known_by_name())
+                .map(|a| (a.key, small_jpeg(a.bytes).unwrap_or_default()))
+                .collect()
+        })
+        .iter()
+        .find(|(key, _)| *key == avatar.key)
+        .map_or("", |(_, shared)| shared.as_str())
+}
+/// A square JPEG within the sharing limit, as large and as fine as it allows.
+fn small_jpeg(bytes: &[u8]) -> Option<String> {
+    let image = image::load_from_memory(bytes).ok()?;
+    for (side, quality) in [(128, 70), (128, 55), (112, 55), (96, 50), (80, 45)] {
+        let small = image.resize_to_fill(side, side, image::imageops::FilterType::Triangle).to_rgb8();
+        let mut encoded = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, quality)
+            .encode(small.as_raw(), side, side, image::ExtendedColorType::Rgb8)
+            .ok()?;
+        let shared = format!("data:image/jpeg;base64,{}", STANDARD.encode(encoded));
+        if shared.len() <= 15000 {
+            return Some(shared);
+        }
+    }
+    None
+}
 const MAX_SOURCE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_DECODE_BYTES: u64 = 64 * 1024 * 1024;
 fn image_limits() -> image::Limits {
@@ -250,6 +286,19 @@ mod tests {
                 p[1] > p[0].saturating_add(100) && p[1] > p[2].saturating_add(100),
                 "Unexpected crop pixel {p:?}"
             );
+        }
+    }
+    #[test]
+    fn every_built_in_portrait_is_shared_in_a_form_older_versions_accept() {
+        for avatar in crate::avatars::ALL {
+            let shared = shared_portrait(avatar);
+            assert!(!shared.is_empty(), "{}", avatar.key);
+            let profile = crate::protocol::Profile {
+                name: "Groki".into(),
+                avatar: shared.into(),
+                ..Default::default()
+            };
+            assert!(profile.validate(), "{}", avatar.key);
         }
     }
     #[test]

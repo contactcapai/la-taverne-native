@@ -2269,26 +2269,24 @@ impl App {
                             ui.separator();
                             ui_theme::section_heading(ui, "Votre portrait");
                             ui.horizontal_wrapped(|ui| {
-                                for key in [
-                                    "orc-warrior",
-                                    "orc-warlock",
-                                    "tauren-druid",
-                                    "undead-rogue",
-                                    "troll-hunter",
-                                    "eolide-shaman",
-                                ] {
-                                    if let Some(tex) = self.textures.get(key) {
+                                for avatar in avatars::ALL {
+                                    let shared = ui_avatar::shared_portrait(avatar);
+                                    if shared.is_empty() {
+                                        continue;
+                                    }
+                                    if let Some(tex) = self.textures.get(avatar.key) {
                                         if ui
                                             .add(
                                                 egui::Button::image(
                                                     egui::Image::new(tex)
-                                                        .fit_to_exact_size(egui::vec2(76., 76.)),
+                                                        .fit_to_exact_size(egui::vec2(64., 64.)),
                                                 )
-                                                .selected(self.data.settings.avatar == key),
+                                                .selected(self.data.settings.avatar == shared),
                                             )
+                                            .on_hover_text(avatar.label())
                                             .clicked()
                                         {
-                                            self.data.settings.avatar = key.into();
+                                            self.data.settings.avatar = shared.into();
                                         }
                                     }
                                 }
