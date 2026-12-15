@@ -189,6 +189,8 @@ fn load_small_source(source: &str, stop: &AtomicBool) -> Result<Option<Vec<u8>>,
                 include_bytes!("../assets/audio/ambience-tavern-fire.wav")
             }
             "arrival-tavern.wav" => include_bytes!("../assets/audio/arrival-tavern.wav"),
+            "arrival-noel.wav" => include_bytes!("../assets/audio/arrival-noel.wav"),
+            "departure-noel.wav" => include_bytes!("../assets/audio/departure-noel.wav"),
             "departure-tavern.wav" => include_bytes!("../assets/audio/departure-tavern.wav"),
             "reaction-cheers.wav" => include_bytes!("../assets/audio/reaction-cheers.wav"),
             "dungeon.wav" => return Ok(Some(dungeon_wav())),

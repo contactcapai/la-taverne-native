@@ -155,13 +155,22 @@ pub fn snow_ledge(painter: &egui::Painter, bar: Rect) {
     painter.add(Shape::line(edge, Stroke::new(1., color.gamma_multiply(0.6))));
 }
 
-/// The painted bonnet, tilted on the top of a round portrait of the given radius.
-pub fn bonnet(ui: &egui::Ui, texture: &egui::TextureHandle, centre: Pos2, radius: f32) {
-    let width = radius * 1.05;
-    let size = egui::vec2(width, width * texture.size_vec2().y / texture.size_vec2().x);
-    let brim = centre + radius * egui::vec2(0.14, -0.6);
+/// The painted bonnet, sitting on the rim of a round portrait of the given radius: the face
+/// stays clear. `room` is the height free above the portrait.
+pub fn bonnet(
+    ui: &egui::Ui,
+    texture: &egui::TextureHandle,
+    centre: Pos2,
+    radius: f32,
+    room: f32,
+) {
+    let shape = texture.size_vec2().y / texture.size_vec2().x;
+    let width = radius.min(room / shape);
+    let size = egui::vec2(width, width * shape);
+    // The fur overlaps the rim by a few pixels, as if resting on it.
+    let brim = centre + egui::vec2(radius * 0.05, size.y * 0.1 - radius);
     egui::Image::new(texture)
-        .rotate(0.2, egui::Vec2::splat(0.5))
+        .rotate(0.12, egui::Vec2::splat(0.5))
         .paint_at(
             ui,
             Rect::from_center_size(brim - egui::vec2(0., size.y / 2.), size),

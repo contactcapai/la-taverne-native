@@ -23,7 +23,7 @@ pub(super) struct View {
     guide_open: usize,
     guide_copied: bool,
     /// Every character of the WoW account, from Polestar.
-    alts: crate::alts::State,
+    pub(super) alts: crate::alts::State,
     /// Preparations published in the group memory, by character GUID, and the group revision
     /// they were read at.
     group_preps: (u64, std::collections::BTreeMap<String, crate::ui_calendar::PrepRow>),
@@ -100,12 +100,179 @@ fn class_label(token: &str) -> String {
     }
     .to_string()
 }
+/// The colour players know each class by.
+fn class_color(token: &str) -> Color32 {
+    let (r, g, b) = match token {
+        "WARRIOR" => (199, 156, 110),
+        "PALADIN" => (245, 140, 186),
+        "HUNTER" => (171, 212, 115),
+        "ROGUE" => (255, 245, 105),
+        "PRIEST" => (240, 240, 240),
+        "SHAMAN" => (70, 150, 235),
+        "MAGE" => (105, 204, 240),
+        "WARLOCK" => (160, 142, 214),
+        "DRUID" => (255, 125, 10),
+        _ => return MUTED,
+    };
+    Color32::from_rgb(r, g, b)
+}
+/// The level in a round medallion ringed by the class colour; the gold arc is the way to the
+/// next level.
+fn level_medallion(ui: &mut egui::Ui, level: u32, progress: Option<f32>, color: Color32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(58.), egui::Sense::hover());
+    let painter = ui.painter();
+    let (centre, radius) = (rect.center(), 26.);
+    painter.circle_filled(centre, radius, Color32::from_rgb(24, 18, 14));
+    painter.circle_stroke(centre, radius, egui::Stroke::new(3.0_f32, Color32::from_rgb(74, 58, 45)));
+    if let Some(progress) = progress.filter(|p| *p > 0.) {
+        let steps = (progress.clamp(0., 1.) * 48.).ceil().max(1.) as usize;
+        let points = (0..=steps)
+            .map(|i| {
+                let angle = std::f32::consts::TAU * progress.clamp(0., 1.) * i as f32 / steps as f32
+                    - std::f32::consts::FRAC_PI_2;
+                centre + radius * Vec2::new(angle.cos(), angle.sin())
+            })
+            .collect();
+        painter.add(egui::Shape::line(points, egui::Stroke::new(3.0_f32, GOLD)));
+    }
+    painter.circle_stroke(centre, radius - 5., egui::Stroke::new(1.5_f32, color));
+    painter.text(
+        centre,
+        egui::Align2::CENTER_CENTER,
+        level.to_string(),
+        crate::ui_theme::fantasy_font(21.),
+        Color32::from_rgb(244, 234, 219),
+    );
+    response
+}
+/// Coloured words on one line, as a single label.
+fn words(ui: &mut egui::Ui, parts: &[(String, Color32)]) {
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    for (i, (text, color)) in parts.iter().enumerate() {
+        job.append(text, if i > 0 { 6. } else { 0. }, egui::TextFormat::simple(font.clone(), *color));
+    }
+    ui.label(job);
+}
+/// « 32 po 85 pa 96 pc », each coin in its metal.
+fn coins(ui: &mut egui::Ui, copper: u64) {
+    let (gold, silver, rest) = (copper / 10_000, copper / 100 % 100, copper % 100);
+    let mut parts = vec![];
+    if gold > 0 {
+        parts.push((format!("{} po", thousands(gold as i64)), Color32::from_rgb(244, 203, 92)));
+    }
+    if gold > 0 || silver > 0 {
+        parts.push((format!("{silver} pa"), Color32::from_rgb(205, 207, 214)));
+    }
+    parts.push((format!("{rest} pc"), Color32::from_rgb(208, 137, 92)));
+    words(ui, &parts);
+}
+/// A small rounded tag, as for a profession and its rank.
+fn chip(ui: &mut egui::Ui, text: &str, rank: &str) {
+    egui::Frame::new()
+        .fill(Color32::from_rgb(60, 46, 36))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(8, 2))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            ui.label(RichText::new(text).small());
+            ui.label(RichText::new(rank).small().color(GOLD));
+        });
+}
 fn panel() -> egui::Frame {
     egui::Frame::new()
         .fill(PANEL)
         .corner_radius(10)
         .inner_margin(12)
         .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(91, 73, 58)))
+}
+/// One character of the account, as Polestar last saw it.
+fn alt_card(view: &mut View, ui: &mut egui::Ui, a: &crate::alts::Alt, sex: Option<Option<u8>>, height: f32) -> f32 {
+    let tracked = sex.is_some();
+    let color = class_color(&a.class);
+    let mut natural = 0.;
+    panel().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let progress = (a.xp_max > 0).then(|| a.xp as f32 / a.xp_max as f32);
+            let hint = match progress {
+                Some(p) => format!("Niveau {} · {} % vers le niveau suivant", a.level, (p * 100.) as u32),
+                None => format!("Niveau {}", a.level),
+            };
+            if crate::avatars::find(&a.race, &a.class, sex.flatten()).is_some() {
+                if let Some(response) = view.portrait(ui, &a.class, &a.race, sex.flatten(), Vec2::splat(64.)) {
+                    let rect = response.rect;
+                    let painter = ui.painter();
+                    painter.rect_stroke(rect, 8, egui::Stroke::new(1.5_f32, color), egui::StrokeKind::Inside);
+                    // The level, on a small seal at the corner of the portrait.
+                    let seal = rect.right_bottom() - Vec2::splat(7.);
+                    painter.circle_filled(seal, 13., Color32::from_rgb(24, 18, 14));
+                    painter.circle_stroke(seal, 13., egui::Stroke::new(1.5_f32, GOLD));
+                    painter.text(seal, egui::Align2::CENTER_CENTER, a.level.to_string(), crate::ui_theme::fantasy_font(14.), Color32::from_rgb(244, 234, 219));
+                    response.on_hover_text(hint);
+                }
+                ui.add_space(6.);
+            } else {
+                level_medallion(ui, a.level, progress, color).on_hover_text(hint);
+            }
+            ui.add_space(4.);
+            ui.vertical(|ui| {
+                ui.add_space(4.);
+                ui.label(RichText::new(&a.name).font(crate::ui_theme::fantasy_font(21.)).color(GOLD));
+                let mut parts = vec![(class_label(&a.class), color)];
+                if let Some(p) = progress {
+                    parts.push((format!("· {} % du niveau", (p * 100.) as u32), MUTED));
+                }
+                words(ui, &parts);
+            });
+        });
+        ui.add_space(6.);
+        egui::Grid::new(("alt", &a.name, &a.realm)).num_columns(2).spacing([14., 5.]).min_row_height(0.).show(ui, |ui| {
+            let label = |ui: &mut egui::Ui, text: &str| {
+                ui.label(RichText::new(text).color(MUTED).small());
+            };
+            label(ui, "Bourse");
+            coins(ui, a.money);
+            ui.end_row();
+            if !a.zone.is_empty() {
+                label(ui, "Lieu");
+                let mut parts = vec![(a.zone.clone(), ui.visuals().text_color())];
+                if a.resting {
+                    parts.push(("· au repos".into(), Color32::from_rgb(155, 214, 132)));
+                }
+                words(ui, &parts);
+                ui.end_row();
+            }
+            if a.rested > 0 {
+                label(ui, "Repos");
+                ui.label(format!("{} xp en réserve", thousands(a.rested as i64)));
+                ui.end_row();
+            }
+            if let Some(date) = chrono::DateTime::from_timestamp(a.seen, 0).filter(|_| a.seen > 0) {
+                label(ui, "Vu le");
+                ui.label(date.with_timezone(&chrono::Local).format("%d/%m à %H:%M").to_string());
+                ui.end_row();
+            }
+        });
+        if !a.professions.is_empty() {
+            ui.add_space(6.);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
+                for (name, rank) in &a.professions {
+                    chip(ui, name, &rank.to_string());
+                }
+            });
+        }
+        if !tracked {
+            ui.add_space(4.);
+            ui.small(RichText::new("Pas encore relevé par La Taverne").color(MUTED));
+        }
+        natural = ui.min_rect().height();
+        if height > natural + 0.5 {
+            ui.add_space((height - natural - ui.spacing().item_spacing.y).max(0.));
+        }
+    });
+    natural
 }
 pub(super) fn display_name(source: &Source, s: &Snapshot) -> String {
     // The current export records UnitFullName's first value only. The saved-variable
@@ -141,7 +308,27 @@ fn elsewhere_age(captured_at: i64) -> String {
     }
 }
 impl AddonPanel {
-    fn installation_controls(&mut self, ui: &mut egui::Ui, picker_busy: bool) -> Option<PickerKind> {
+    /// `fold` : on the characters page the block closes itself once the addon is up to date.
+    fn installation_controls(&mut self, ui: &mut egui::Ui, picker_busy: bool, fold: bool) -> Option<PickerKind> {
+        let mut browse=None;
+        let settled = fold
+            && self.outdated_addon().is_none()
+            && self.installation.is_none()
+            && self.install_waiting.is_none()
+            && self.install_status.is_empty();
+        if let Some(installed) = self.installed_addon.clone().filter(|_| settled) {
+            let mut inner = None;
+            egui::CollapsingHeader::new(RichText::new(format!("Addon La Taverne {installed} installé dans WoW, à jour")).color(MUTED))
+                .id_salt("addon-install-folded")
+                .show(ui, |ui| inner = self.installation_block(ui, picker_busy));
+            ui.add_space(6.);
+            return inner;
+        }
+        browse = self.installation_block(ui, picker_busy);
+        ui.add_space(8.);
+        browse
+    }
+    fn installation_block(&mut self, ui: &mut egui::Ui, picker_busy: bool) -> Option<PickerKind> {
         let mut browse=None;
         panel().show(ui, |ui| {
             ui.strong("L'addon La Taverne dans votre jeu");
@@ -165,7 +352,6 @@ impl AddonPanel {
             if let Some(folder)=&self.saved.wow_folder { ui.small(format!("Votre WoW : {}",folder.display())); }
             ui.small("Addon inclus dans l'application. Les anciennes versions sont sauvegardées ; vos personnages et les autres addons sont conservés.");
         });
-        ui.add_space(8.);
         browse
     }
     /// Grimoire: personal archive of every capture and of Auctionator's prices, on this PC only.
@@ -327,7 +513,7 @@ impl AddonPanel {
                                 }
                                 apply=self.draw_character_detail(ui,card);
                             } else {
-                                if let Some(kind)=self.installation_controls(ui,picker_busy) { browse=Some(kind); }
+                                if let Some(kind)=self.installation_controls(ui,picker_busy,true) { browse=Some(kind); }
                                 ui.horizontal_wrapped(|ui|{
                                     if ui.add_enabled(self.worker.is_none()&&self.discovery.is_none(),egui::Button::new("Actualiser les relevés")).clicked(){self.refresh_or_discover();}
                                     if self.worker.is_some()||self.discovery.is_some(){ui.spinner();}
@@ -359,7 +545,7 @@ impl AddonPanel {
                             self.view.planner.draw(ui,&chars,&ctx,&names);
                         }
                         _=>{
-                            if let Some(kind)=self.installation_controls(ui,picker_busy) { browse=Some(kind); }
+                            if let Some(kind)=self.installation_controls(ui,picker_busy,false) { browse=Some(kind); }
                             ui.heading("Connexion à WoW");
                             ui.label("Les personnages, sacs et quêtes sont lus sur ce PC.");
                             if ui.add_enabled(!picker_busy,egui::Button::new("Choisir le dossier World of Warcraft")).clicked(){browse=Some(PickerKind::WowFolder);}
@@ -442,7 +628,7 @@ impl AddonPanel {
                         .layout(egui::Layout::top_down(egui::Align::Center)),
                 );
                 inside.spacing_mut().item_spacing.y = 3.;
-                self.view.portrait(&mut inside, &s.class_name, &s.race, Vec2::splat(72.));
+                self.view.portrait(&mut inside, s.portrait_class(), s.portrait_race(), s.sex, Vec2::splat(72.));
                 inside.add(egui::Label::new(RichText::new(&name).size(16.).color(GOLD)).selectable(false).truncate());
                 inside.add(egui::Label::new(RichText::new(format!("Niv. {} · {} · {}", s.level, s.race, s.class_name)).size(12.5).color(MUTED)).selectable(false).truncate());
                 let rank = if self.saved.main.as_ref() == Some(&source.path) {
@@ -489,7 +675,7 @@ impl AddonPanel {
             ui.set_min_height(150.);
             ui.horizontal(|ui| {
                 self.view
-                    .portrait(ui, &c.class_name, &c.race, Vec2::splat(48.));
+                    .portrait(ui, &c.class_name, &c.race, None, Vec2::splat(48.));
                 ui.vertical(|ui| {
                     ui.strong(RichText::new(&c.name).size(19.).color(GOLD));
                     ui.label(format!("{} · niveau {}", c.class_name, c.level));
@@ -564,7 +750,7 @@ impl AddonPanel {
         };
         ui.horizontal(|ui| {
             self.view
-                .portrait(ui, &s.class_name, &s.race, Vec2::splat(52.));
+                .portrait(ui, s.portrait_class(), s.portrait_race(), s.sex, Vec2::splat(52.));
             ui.vertical(|ui| {
                 ui.heading(RichText::new(display_name(&source, s)).color(GOLD));
                 let spec = s
@@ -937,68 +1123,53 @@ impl AddonPanel {
     }
     /// « Tous les personnages du compte » : Polestar keeps an entry per character played.
     fn draw_alts(&mut self, ui: &mut egui::Ui) {
-        let alts = &self.view.alts;
-        if alts.list.is_empty() {
-            if !alts.error.is_empty() {
-                ui.small(format!("Personnages du compte (Polestar) illisibles : {}", alts.error));
+        let list = self.view.alts.list.clone();
+        if list.is_empty() {
+            if !self.view.alts.error.is_empty() {
+                ui.small(format!("Personnages du compte (Polestar) illisibles : {}", self.view.alts.error));
             }
             return;
         }
-        ui.add_space(4.);
-        ui.heading(format!("Tous les personnages du compte ({})", alts.list.len()));
-        ui.label(RichText::new("Lus dans Polestar, qui note chaque personnage joué, même sans l’addon La Taverne. Privé : rien n’est partagé.").color(MUTED));
-        ui.add_space(6.);
-        let known: std::collections::BTreeSet<String> = self
+        // Characters La Taverne has a relevé of, with the sex it recorded.
+        let known: std::collections::BTreeMap<String, Option<u8>> = self
             .saved
             .sources
             .iter()
             .filter_map(|s| s.snapshot.as_ref())
             // On Forever the « realm » of the relevé is the surname: « Groki » + « Schlingue ».
-            .flat_map(|s| [format!("{} {}", s.name, s.realm).to_lowercase(), format!("{}-{}", s.name, s.realm).to_lowercase(), s.name.to_lowercase()])
+            .flat_map(|s| [format!("{} {}", s.name, s.realm).to_lowercase(), format!("{}-{}", s.name, s.realm).to_lowercase(), s.name.to_lowercase()].map(|k| (k, s.sex)))
             .collect();
-        let total: u64 = alts.list.iter().map(|a| a.money).sum();
-        panel().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::Grid::new("account-alts").num_columns(6).spacing([14., 6.]).striped(true).show(ui, |ui| {
-                for h in ["Personnage", "Niveau", "Or", "Repos", "Où", "Dernière fois"] {
-                    ui.label(RichText::new(h).color(MUTED).small());
-                }
-                ui.end_row();
-                for a in &alts.list {
-                    let tracked = known.contains(&a.name.to_lowercase())
-                        || (!a.realm.is_empty() && known.contains(&format!("{}-{}", a.name, a.realm).to_lowercase()));
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(&a.name).color(GOLD));
-                        let class = class_label(&a.class);
-                        let profs: Vec<String> = a.professions.iter().map(|(n, r)| format!("{n} {r}")).collect();
-                        ui.small(if profs.is_empty() { class } else { format!("{class} · {}", profs.join(", ")) });
-                        if !tracked {
-                            ui.small(RichText::new("pas encore relevé par La Taverne").color(MUTED));
-                        }
-                    });
-                    let xp = if a.xp_max > 0 { format!(" ({} %)", a.xp * 100 / a.xp_max) } else { String::new() };
-                    ui.label(format!("{}{xp}", a.level));
-                    ui.label(money(a.money));
-                    ui.label(if a.rested > 0 {
-                        format!("{}{}", thousands(a.rested as i64), if a.resting { " · au repos" } else { "" })
-                    } else if a.resting {
-                        "au repos".into()
-                    } else {
-                        "—".into()
-                    });
-                    ui.label(&a.zone);
-                    ui.label(
-                        chrono::DateTime::from_timestamp(a.seen, 0)
-                            .map(|d| d.with_timezone(&chrono::Local).format("%d/%m à %H:%M").to_string())
-                            .unwrap_or_default(),
-                    );
-                    ui.end_row();
+        ui.add_space(4.);
+        ui.horizontal_wrapped(|ui| {
+            ui.heading(format!("Tous les personnages du compte ({})", list.len()));
+            ui.add_space(10.);
+            ui.label(RichText::new("Fortune du compte").color(MUTED));
+            coins(ui, list.iter().map(|a| a.money).sum());
+        });
+        ui.label(RichText::new("Lus dans Polestar, qui note chaque personnage joué, même sans l’addon La Taverne. Privé : rien n’est partagé.").color(MUTED));
+        ui.add_space(8.);
+        let count = if ui.available_width() > 1180. { 3 } else if ui.available_width() > 700. { 2 } else { 1 };
+        // Cards of one row share the height of the tallest, as measured on the previous frame.
+        let width = ui.available_width().round() as i32;
+        for (index, row) in list.chunks(count).enumerate() {
+            let id = ui.id().with(("alt-row", index, count, width));
+            let height = ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(0.);
+            let mut tallest: f32 = 0.;
+            ui.columns(count, |cols| {
+                for (i, a) in row.iter().enumerate() {
+                    let sex = known
+                        .get(&a.name.to_lowercase())
+                        .or_else(|| known.get(&format!("{}-{}", a.name, a.realm).to_lowercase()).filter(|_| !a.realm.is_empty()))
+                        .copied();
+                    tallest = tallest.max(alt_card(&mut self.view, &mut cols[i], a, sex, height));
                 }
             });
-            ui.add_space(4.);
-            ui.small(format!("Or de tous les personnages : {}", money(total)));
-        });
-        ui.add_space(8.);
+            if tallest != height {
+                ui.ctx().data_mut(|d| d.insert_temp(id, tallest));
+                ui.ctx().request_repaint();
+            }
+            ui.add_space(8.);
+        }
     }
     fn talents_tab(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
         if s.talents.iter().all(|t| t.points == 0) {
@@ -1355,31 +1526,14 @@ impl AddonPanel {
     }
 }
 impl View {
-    fn portrait(&mut self, ui: &mut egui::Ui, class: &str, race: &str, size: Vec2) {
-        let key = if race == "Orc" && class == "Démoniste" {
-            "orc-warlock"
-        } else if race == "Orc" && class == "Guerrier" {
-            "orc-warrior"
-        } else if race == "Tauren" && class == "Druide" {
-            "tauren-druid"
-        } else if race == "Éolide" && class == "Chaman" {
-            "eolide-shaman"
-        } else if race == "Troll" && class == "Chasseur" {
-            "troll-hunter"
-        } else if race == "Mort-vivant" && class == "Voleur" {
-            "undead-rogue"
-        } else {
-            "emblem"
-        };
+    /// The painted portrait of this race, class and sex, or the tavern's emblem.
+    fn portrait(&mut self, ui: &mut egui::Ui, class: &str, race: &str, sex: Option<u8>, size: Vec2) -> Option<egui::Response> {
+        let avatar = crate::avatars::find(race, class, sex);
+        let key = avatar.map_or("emblem", |a| a.key);
         if !self.portraits.contains_key(key) {
-            let bytes: &[u8] = match key {
-                "orc-warlock" => include_bytes!("../assets/avatars/orc-warlock.jpg"),
-                "orc-warrior" => include_bytes!("../assets/avatars/orc-warrior.jpg"),
-                "tauren-druid" => include_bytes!("../assets/avatars/tauren-druid.jpg"),
-                "eolide-shaman" => include_bytes!("../assets/avatars/eolide-shaman.jpg"),
-                "troll-hunter" => include_bytes!("../assets/avatars/troll-hunter.jpg"),
-                "undead-rogue" => include_bytes!("../assets/avatars/undead-rogue.jpg"),
-                _ => include_bytes!("../assets/fantasy-original/tavern-emblem.png"),
+            let bytes: &[u8] = match avatar {
+                Some(a) => a.bytes,
+                None => include_bytes!("../assets/fantasy-original/tavern-emblem.png"),
             };
             if let Ok(image) = crate::remote_images::decode_image(bytes) {
                 self.portraits.insert(
@@ -1389,13 +1543,13 @@ impl View {
                 );
             }
         }
-        if let Some(texture) = self.portraits.get(key) {
+        self.portraits.get(key).map(|texture| {
             ui.add(
                 egui::Image::new(texture)
                     .fit_to_exact_size(size)
                     .corner_radius(8),
-            );
-        }
+            )
+        })
     }
     fn item(&mut self, ui: &mut egui::Ui, item: &addon::ExportItem, size: Vec2) {
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());

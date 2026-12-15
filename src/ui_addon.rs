@@ -281,6 +281,28 @@ impl AddonPanel {
         self.saved.sources.push(second);
         self.rebuild_snapshot_cache();
         self.preview_planner();
+        let seen = chrono::Utc::now().timestamp();
+        let alt = |name: &str, race: &str, class: &str, level, xp, money, zone: &str, professions: &[(&str, u32)], age| crate::alts::Alt {
+            name: name.into(),
+            class: class.into(),
+            race: race.into(),
+            level,
+            xp,
+            xp_max: 100,
+            rested: if level > 1 { 82_816 } else { 0 },
+            resting: level != 20,
+            zone: zone.into(),
+            money,
+            professions: professions.iter().map(|(n, r)| (n.to_string(), *r)).collect(),
+            seen: seen - age,
+            ..Default::default()
+        };
+        self.view.alts.list = vec![
+            alt("Groki Schlingue", "Scourge", "PALADIN", 47, 73, 328_596, "Tanaris", &[("Cuisine", 255), ("Minage", 254), ("Pêche", 233), ("Forge", 216), ("Secourisme", 142)], 3_600),
+            alt("Groki Bank", "Tauren", "DRUID", 1, 25, 11_738, "Thunder Bluff", &[], 90_000),
+            alt("Groki Frappe", "Orc", "WARRIOR", 20, 52, 35_523, "Fossoyeuse", &[("Minage", 113), ("Secourisme", 111), ("Ingénierie", 101), ("Cuisine", 80)], 93_000),
+            alt("Élodie Test", "Human", "WARLOCK", 25, 10, 123_456, "Durotar", &[("Couture", 120), ("Enchantement", 95)], 200_000),
+        ];
     }
     /// Render checks only: one character published from another PC.
     pub fn preview_elsewhere(&mut self) {

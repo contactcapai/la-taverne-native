@@ -7,6 +7,7 @@ mod alts;
 mod atelier_style;
 mod auctionator;
 mod audio;
+mod avatars;
 mod audio_quality;
 mod characters;
 mod chat_images;
@@ -439,6 +440,22 @@ impl App {
                 textures.insert(
                     key.into(),
                     cc.egui_ctx.load_texture(key, color, Default::default()),
+                );
+            }
+        }
+        for avatar in avatars::ALL {
+            if textures.contains_key(avatar.key) {
+                continue;
+            }
+            if let Ok(img) = image::load_from_memory(avatar.bytes) {
+                let rgba = img.thumbnail(128, 128).to_rgba8();
+                let color = egui::ColorImage::from_rgba_unmultiplied(
+                    [rgba.width() as usize, rgba.height() as usize],
+                    rgba.as_raw(),
+                );
+                textures.insert(
+                    avatar.key.into(),
+                    cc.egui_ctx.load_texture(avatar.key, color, Default::default()),
                 );
             }
         }
@@ -1449,6 +1466,12 @@ impl App {
         if self.deafened {
             return;
         }
+        // With the Christmas décor, the door and the steps come with sleigh bells.
+        let file = match (file, self.skin()) {
+            ("arrival-tavern.wav", ui_season::Skin::Noel) => "arrival-noel.wav",
+            ("departure-tavern.wav", ui_season::Skin::Noel) => "departure-noel.wav",
+            _ => file,
+        };
         self.start_output();
         self.audio.remove_remote("effect");
         self.audio.set_remote_volume("effect", volume);
