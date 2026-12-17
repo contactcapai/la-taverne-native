@@ -7,7 +7,7 @@ factions. Chaque ligne garde sa source, sa version et sa date.
 | Source | Ce qu'elle donne | État |
 |---|---|---|
 | wago.tools (tables du client Forever, produit `wowf`) | objets EN/FR, type, classes autorisées, faction, liaison, prix de vente, icône ; réputations EN/FR | **en service** (1/12/2026) |
-| ForeverDB.net (API, GPLv3, crédit obligatoire) | meilleur équipement par spé, niveau et faction ; stats des objets ; quêtes ; métiers et où apprendre ; butin | demande d'accès envoyée le 1/12/2026 |
+| ForeverDB.net (API, GPLv3, crédit obligatoire) | meilleur équipement par spé, niveau et faction ; stats des objets ; quêtes ; métiers et où apprendre ; butin | **accès accordé** (message transmis par Brice le 16/12/2026) ; clé à créer par Brice |
 | API Blizzard `dynamic-forever` | prix de l'hôtel des ventes (30 jours max) | plus tard |
 
 ## Étape 1 — wago.tools (1er décembre 2026)

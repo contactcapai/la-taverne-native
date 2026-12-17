@@ -59,7 +59,7 @@ Dernière mise à jour : 12 décembre 2026.
 | **Onglet Guides** : chaque guide généré est gardé sur le PC (20 derniers par perso, `%LOCALAPPDATA%\LaTaverneNative\guides\<guid>\`), étapes lisibles, « Copier pour Polestar » | **vu et validé par Brice** (1/12) | groupe | génération encore paladin prot seul (serveur) ; la clé Grimoire doit être posée par Brice lui-même (un fichier posé par Claude dans %LOCALAPPDATA% est invisible pour son appli) |
 | Guides réputation / métier / programme du jour | cadré | — | seul `type=gear` existe |
 | **Codex** : objets et factions du client Forever (wago.tools), `grimoire codex` | **déployé** (`native-20261201-r1`, 1/12) | groupe | 19 403 objets EN/FR, faction et classes autorisées ; stats des objets : viendront de ForeverDB.net. Voir [CODEX.md](CODEX.md) |
-| **Codex** : ForeverDB.net (meilleur équipement par spé et niveau, quêtes, métiers, butin) | demande d'accès envoyée (1/12) | groupe | clé côté serveur seulement, jamais dans l'appli ; crédit « Data from ForeverDB.net » visible partout où la donnée s'affiche |
+| **Codex** : ForeverDB.net (meilleur équipement par spé et niveau, quêtes, métiers, butin) | accès accordé (16/12), clé à créer par Brice | groupe | clé côté serveur seulement, jamais dans l'appli ; crédit « Data from ForeverDB.net » visible partout où la donnée s'affiche |
 | **Mes alts** : tous les personnages du compte lus dans Polestar (`PolestarDB.alts.chars`) : niveau, xp, or, repos, zone, métiers, dernière connexion ; total de l’or ; ceux que La Taverne n’a pas encore relevés sont signalés. Lecteur Lua sûr (`src/alts.rs`, rien n’est exécuté) | **codé, testé sur le vrai fichier** (1/12 : 2 persos, 2 ms) | groupe (privé) | page « Tous mes personnages » ; demande Polestar installé |
 | Import du guide dans Polestar | testé hors jeu (`verifier-import-polestar.lua`) | — | jamais essayé en jeu |
 | Addon pack Polestar, addon pont temps réel | cadré | — | — |
@@ -104,3 +104,20 @@ première tâche au retour de la clé.
 Pistes et proposition de sprint : [PISTES-2026-12.md](PISTES-2026-12.md) (1er décembre 2026), puis
 architecture cible : [ARCHITECTURE-CIBLE.md](ARCHITECTURE-CIBLE.md) (serveur qui fait foi, Codex en ligne,
 comptes et appareils, client allégé). En attente des décisions de Brice. Constat clé : les 13 sections de l'addon 0.6 ne sont affichées nulle part.
+
+### Publication 1.2.0 et serveur `native-20261216-r1` (16 décembre 2026, accord de Brice)
+- Sauvegarde `backups/avant-lots-20261216T223335Z` (sources, état sans le cache musique, configuration).
+- Envoyés : `server/api.rs`, `server/grimoire_api.rs`, `server/grimoire_guide.rs`, `src/adventures.rs`, `src/protocol.rs`.
+  Le `Cargo.toml` du serveur n'a pas été touché (celui du VPS est en avance sur le dépôt : rusqlite, flate2) ;
+  l'appel à Gemini a été réécrit sans `reqwest::blocking` pour cette raison. 41 tests OK sur le serveur.
+- Essai en conteneur jetable sur une copie de l'état réel : `/ready` 200, talents 200 avec le code du groupe et
+  401 sans, calendrier 200 pour un ancien et un nouveau client, Grimoire 401 sans clé et 200 avec.
+- Neuf fichiers de talents posés dans `runtime/state/admission.codex/`. Bascule de `native-api` puis
+  recréation de `native-gateway` : HTTPS 200.
+- **Retour arrière du serveur** : `RELEASE=native-20261201-r3` dans `.env`, `docker compose up -d --no-deps native-api`
+  puis `--force-recreate native-gateway`. Si un « Je ne viens pas » a été enregistré entre-temps, remettre aussi
+  le calendrier de la sauvegarde (il n'existait pas : supprimer `admission.calendar.json`).
+- Application 1.2.0 publiée : exe et zip vérifiés par empreinte après téléchargement, manifeste signé en dernier.
+  **Retour arrière** : remettre `backups/native.json.1.1.2` (les clients déjà en 1.2.0 y restent ; publier 1.2.1).
+- Non fait : aucun essai à la souris, au son ni à deux postes ; pas de clé Gemini sur le serveur (demande libre
+  inactive) ; rien n'est enregistré dans git.

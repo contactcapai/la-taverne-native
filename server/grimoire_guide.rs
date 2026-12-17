@@ -286,9 +286,132 @@ pub fn import_string(payload: &[u8]) -> Result<String, String> {
     Ok(format!("!PS1!{:08x}!{}", (b << 16) | a, base64::engine::general_purpose::STANDARD.encode(packed)))
 }
 
+/// GearQuest names the professions in English; the capture in the game's language.
+const TRADES: [(&str, &str, &str); 7] = [
+    ("Blacksmithing", "Forge", "forger"),
+    ("Leatherworking", "Travail du cuir", "confectionner"),
+    ("Tailoring", "Couture", "coudre"),
+    ("Engineering", "Ingénierie", "fabriquer"),
+    ("Alchemy", "Alchimie", "préparer"),
+    ("Enchanting", "Enchantement", "fabriquer"),
+    ("Jewelcrafting", "Joaillerie", "tailler"),
+];
+
+/// The steps a character could follow, before they are put in order and packed for Polestar.
+pub struct Draft {
+    name: String,
+    level: i64,
+    faction: String,
+    class: String,
+    spec: String,
+    trades: Vec<(String, i64)>,
+    captured: i64,
+    pub steps: Vec<Value>,
+}
+/// What the assistant answered to a request, once checked: nothing in it can name a quest,
+/// an item or a place, only choose among the steps of the draft and comment them.
+#[derive(Debug, PartialEq)]
+pub struct Plan {
+    pub order: Vec<usize>,
+    pub advice: HashMap<usize, String>,
+    pub message: String,
+}
+/// Plain text of a bounded length, on one line.
+fn tidy(text: &str, max: usize) -> String {
+    let flat: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    flat.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(max).collect()
+}
+impl Plan {
+    /// From `{"ordre":[2,0],"conseils":{"2":"…"},"message":"…"}`. A step that does not exist,
+    /// a step named twice or an empty order refuses the whole answer.
+    pub fn from_answer(answer: &Value, steps: usize) -> Result<Self, String> {
+        let order: Vec<usize> = answer["ordre"]
+            .as_array()
+            .ok_or("Réponse de l'assistant sans ordre des étapes.")?
+            .iter()
+            .map(|v| v.as_u64().map(|n| n as usize).filter(|n| *n < steps).ok_or("L'assistant a nommé une étape qui n'existe pas."))
+            .collect::<Result<_, _>>()?;
+        if order.is_empty() || order.iter().collect::<HashSet<_>>().len() != order.len() {
+            return Err("Ordre des étapes vide ou répété dans la réponse de l'assistant.".into());
+        }
+        let advice = answer["conseils"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.parse::<usize>().ok().filter(|n| order.contains(n))?, tidy(v.as_str()?, 220))))
+            .filter(|(_, text)| !text.is_empty())
+            .collect();
+        Ok(Self { order, advice, message: tidy(answer["message"].as_str().unwrap_or(""), 600) })
+    }
+}
+impl Draft {
+    /// What is sent to the assistant: the class, the level, the trades and the possible
+    /// steps. No character name, no player name, no identifier of the capture.
+    pub fn dossier(&self, request: &str) -> Value {
+        json!({
+            "personnage": {"classe": self.class, "specialisation": self.spec, "niveau": self.level, "faction": self.faction,
+                "metiers": self.trades.iter().map(|(n, r)| format!("{n} {r}")).collect::<Vec<_>>()},
+            "demande": tidy(request, 400),
+            "etapes": self.steps.iter().enumerate().map(|(i, s)| json!({
+                "n": i,
+                "titre": s["title"],
+                "note": s["note"],
+                "actions": s["goals"].as_array().into_iter().flatten().filter_map(|g| g["t"].as_str()).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+        })
+    }
+    /// `{guide, import, steps, reply}`: the steps in the engine's order, or the ones the plan
+    /// kept, in its order, each with its advice.
+    pub fn finish(mut self, version: i64, plan: Option<&Plan>) -> Result<Value, String> {
+        if let Some(plan) = plan {
+            let mut kept = vec![];
+            for n in &plan.order {
+                let mut step = self.steps.get(*n).cloned().ok_or("Étape inconnue.")?;
+                if let Some(advice) = plan.advice.get(n) {
+                    let note = step["note"].as_str().unwrap_or("").to_string();
+                    step["note"] = json!(format!("{note} Conseil : {advice}").trim());
+                }
+                kept.push(step);
+            }
+            self.steps = kept;
+        }
+        self.steps.truncate(60);
+        let Draft { name, level: lvl, faction: fac, class: cls, spec, trades, captured, steps } = self;
+        let date = chrono::DateTime::from_timestamp(captured, 0).map(|d| d.format("%d/%m %H:%M").to_string()).unwrap_or_default();
+        let trades = if trades.is_empty() {
+            "sans métier".to_string()
+        } else {
+            trades.iter().map(|(n, r)| format!("{n} {r}")).collect::<Vec<_>>().join(", ")
+        };
+        let guide = json!({"id": format!("{}/equipement-{lvl}", name.to_lowercase()), "title": format!("{name} – plan perso niv. {lvl}"),
+            "faction": fac, "classes": [cls], "minLevel": lvl, "maxLevel": lvl + 5, "category": "Leveling", "author": "La Taverne (généré)",
+            "version": version,
+            "why": format!("Généré le {date} depuis La Taverne : équipement {spec} (GearQuest), {trades}, prix HV relevés.{}",
+                if plan.is_some() { " Étapes choisies et ordonnées par l'assistant à la demande du joueur." } else { "" }),
+            "steps": steps});
+        let payload = serde_json::to_vec(&json!({"format": 11, "license": "Perso", "guide": guide})).map_err(|e| e.to_string())?;
+        let import = import_string(&payload)?;
+        Ok(json!({"guide": guide, "import": import, "steps": guide["steps"].as_array().map(Vec::len).unwrap_or(0),
+            "reply": plan.map(|p| p.message.clone()).unwrap_or_default()}))
+    }
+}
+/// The specs GearQuest ranks for this character's class and faction: `{class, level, specs}`.
+pub fn specs(db: &Db, who: &str) -> Result<Option<Value>, String> {
+    let Some(state) = db.state(who)? else { return Ok(None) };
+    let identity = &state["sections"]["identity"]["data"];
+    let cls = class_key(identity["className"].as_str().unwrap_or(""));
+    let fac = identity["faction"].as_str().unwrap_or("").to_string();
+    let mut stmt = db.conn.prepare("SELECT DISTINCT spec FROM gear_picks WHERE class=?1 AND faction=?2 ORDER BY spec").map_err(sql)?;
+    let specs: Vec<String> = stmt.query_map(params![cls, fac], |r| r.get(0)).map_err(sql)?.collect::<Result<_, _>>().map_err(sql)?;
+    Ok(Some(json!({"class": cls, "level": identity["level"], "specs": specs})))
+}
 /// The gear guide of a character: `{guide, import, steps}`. `version`: the guide's version
 /// (the generation time); `spec`: GearQuest's spec ("protection" in the prototype).
 pub fn gear_guide(db: &Db, who: &str, spec: &str, version: i64) -> Result<Option<Value>, String> {
+    draft(db, who, spec)?.map(|d| d.finish(version, None)).transpose()
+}
+/// The possible steps of a character's gear guide, in the engine's order.
+pub fn draft(db: &Db, who: &str, spec: &str) -> Result<Option<Draft>, String> {
     let Some(state) = db.state(who)? else { return Ok(None) };
     let s = &state["sections"];
     let identity = &s["identity"]["data"];
@@ -366,13 +489,15 @@ pub fn gear_guide(db: &Db, who: &str, spec: &str, version: i64) -> Result<Option
             if st.as_deref().is_some_and(|s| DUNGEON.contains(&s)) {
                 continue;
             }
-            if let Some((profession, need)) = skills.get(&id).filter(|s| s.0 == "Blacksmithing") {
-                let _ = profession;
-                if let Some(r) = known.get(&id).filter(|_| forge >= *need) {
+            if let Some((have, verb, need)) = skills.get(&id).and_then(|(profession, need)| {
+                let (_, fr, verb) = TRADES.iter().find(|t| t.0 == profession)?;
+                Some((prof.get(*fr).or(prof.get(profession.as_str())).copied().unwrap_or(0), *verb, *need))
+            }) {
+                if let Some(r) = known.get(&id).filter(|_| have >= need) {
                     let rname = r["name"].as_str().unwrap_or("");
                     let reag: Vec<String> = r["reagents"].as_array().into_iter().flatten()
                         .map(|g| format!("{} {}", g["quantity"], g["name"].as_str().unwrap_or(""))).collect();
-                    steps.push((None, json!({"title": format!("{} : forger {rname}", slot_fr(slot)),
+                    steps.push((None, json!({"title": format!("{} : {verb} {rname}", slot_fr(slot)),
                         "note": format!("Composants : {}.", reag.join(", ")),
                         "goals": [{"t": "craft", "spell": r["id"], "spellName": rname, "text": rname},
                                   {"t": "equip", "item": id, "itemName": name}]})));
@@ -436,8 +561,10 @@ pub fn gear_guide(db: &Db, who: &str, spec: &str, version: i64) -> Result<Option
 
     // Grand guardian set (DSL reputation), plans from Gor'mak.
     let gor = json!({"npc": 248197, "npcName": "Gor'mak", "map": 1413, "x": 49.8, "y": 29.6});
+    // Plate for tanks, forged, sold in Durotar: only for a Horde smith who wears plate.
+    let guardian = fac == "Horde" && forge > 0 && matches!(cls.as_str(), "WARRIOR" | "PALADIN") && spec == "protection";
     for (standing, rang) in [(5, "Amical"), (6, "Honoré")] {
-        let lot: Vec<_> = GG.iter().filter(|x| x.5 == standing && !equipped_ids.contains(&x.1)).collect();
+        let lot: Vec<_> = GG.iter().filter(|x| guardian && x.5 == standing && !equipped_ids.contains(&x.1)).collect();
         if lot.is_empty() {
             continue;
         }
@@ -487,17 +614,9 @@ pub fn gear_guide(db: &Db, who: &str, spec: &str, version: i64) -> Result<Option
                       {"t": "task", "text": format!("Livrer à {client}, {zone}")}]}));
     }
 
-    // 6. Import string.
-    steps.truncate(60);
-    let date = chrono::DateTime::from_timestamp(captured, 0).map(|d| d.format("%d/%m %H:%M").to_string()).unwrap_or_default();
-    let guide = json!({"id": format!("{}/equipement-{lvl}", name.to_lowercase()), "title": format!("{name} – plan perso niv. {lvl}"),
-        "faction": fac, "classes": [cls], "minLevel": lvl, "maxLevel": lvl + 5, "category": "Leveling", "author": "Brice (généré)",
-        "version": version,
-        "why": format!("Généré le {date} depuis La Taverne : équipement prot (GearQuest), forge {forge}, prix HV relevés."),
-        "steps": steps});
-    let payload = serde_json::to_vec(&json!({"format": 11, "license": "Perso", "guide": guide})).map_err(|e| e.to_string())?;
-    let import = import_string(&payload)?;
-    Ok(Some(json!({"guide": guide, "import": import, "steps": guide["steps"].as_array().map(Vec::len).unwrap_or(0)})))
+    let mut trades: Vec<(String, i64)> = prof.into_iter().collect();
+    trades.sort();
+    Ok(Some(Draft { name, level: lvl, faction: fac, class: cls, spec: spec.into(), trades, captured, steps }))
 }
 
 #[cfg(test)]
@@ -522,5 +641,45 @@ mod tests {
         assert_eq!(class_key("Paladin"), "PALADIN");
         assert_eq!(class_key("Démoniste"), "WARLOCK");
         assert_eq!(copper(17950.), "179.50");
+    }
+    fn sample() -> Draft {
+        Draft {
+            name: "Élodie".into(),
+            level: 25,
+            faction: "Horde".into(),
+            class: "WARLOCK".into(),
+            spec: "affliction".into(),
+            trades: vec![("Couture".into(), 150)],
+            captured: 1_700_000_000,
+            steps: (0..3)
+                .map(|n| json!({"title": format!("Étape {n}"), "note": "Note.", "goals": [{"t": "accept", "quest": n}]}))
+                .collect(),
+        }
+    }
+    #[test]
+    fn the_assistant_only_chooses_and_orders_the_steps_of_the_draft() {
+        // The dossier never carries the character's name.
+        let dossier = sample().dossier("que des quêtes\nen solo");
+        assert!(!dossier.to_string().contains("Élodie"));
+        assert_eq!(dossier["demande"], "que des quêtes en solo");
+        assert_eq!(dossier["etapes"][2]["actions"], json!(["accept"]));
+        // A sound answer: two steps kept, in the asked order, one with an advice.
+        let answer = json!({"ordre": [2, 0], "conseils": {"2": "Commence  ici.", "1": "ignoré", "x": "ignoré"}, "message": "Voilà."});
+        let plan = Plan::from_answer(&answer, 3).unwrap();
+        assert_eq!(plan.order, [2, 0]);
+        assert_eq!(plan.advice, HashMap::from([(2, "Commence ici.".to_string())]));
+        let out = sample().finish(7, Some(&plan)).unwrap();
+        assert_eq!(out["steps"], 2);
+        assert_eq!(out["reply"], "Voilà.");
+        assert_eq!(out["guide"]["steps"][0]["title"], "Étape 2");
+        assert_eq!(out["guide"]["steps"][0]["note"], "Note. Conseil : Commence ici.");
+        // The goals are the engine's, untouched.
+        assert_eq!(out["guide"]["steps"][1]["goals"], json!([{"t": "accept", "quest": 0}]));
+        // An unknown step, a repeated one, no order: the whole answer is refused.
+        for bad in [json!({"ordre": [0, 3]}), json!({"ordre": [1, 1]}), json!({"ordre": []}), json!({"message": "x"}), json!({"ordre": ["0"]})] {
+            assert!(Plan::from_answer(&bad, 3).is_err(), "{bad}");
+        }
+        // Without a plan: every step, in the engine's order.
+        assert_eq!(sample().finish(7, None).unwrap()["steps"], 3);
     }
 }

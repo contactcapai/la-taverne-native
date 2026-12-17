@@ -2,7 +2,7 @@
 use crate::{model, protocol, App};
 use eframe::egui;
 use std::path::PathBuf;
-const VIEWS: [&str; 35] = [
+const VIEWS: [&str; 41] = [
     "salon-vide",
     "salon-compagnons",
     "donjon",
@@ -38,6 +38,12 @@ const VIEWS: [&str; 35] = [
     "atelier-favoris",
     "atelier-donnees",
     "atelier-artisans",
+    "room-switch",
+    "room-calendar",
+    "room-gestures",
+    "room-dice",
+    "addon-talents",
+    "trophies",
 ];
 pub struct RenderCheck {
     directory: PathBuf,
@@ -241,16 +247,72 @@ impl RenderCheck {
         app.data.settings.room = if self.phase == 2 { "donjon" } else { "taverne" }.into();
         app.window = match VIEWS[self.phase] {
             "addon-equipment" | "addon-bags" | "addon-professions" | "adventure-dungeons"
-            | "adventure-calendar" | "adventure-rerolls" => "character",
+            | "adventure-calendar" | "adventure-rerolls" | "addon-talents" => "character",
             "jukebox-results" | "jukebox-playing" | "jukebox-error" => "jukebox",
-            "salon-compagnons" | "donjon" | "chat-image" | "chat-image-zoom" | "roster-full" => "",
+            "salon-compagnons" | "donjon" | "chat-image" | "chat-image-zoom" | "roster-full"
+            | "room-switch" | "room-calendar" | "room-gestures" | "room-dice" => "",
+            "trophies" => "companions",
             "professions" | "achievements" | "recipe" => "character",
             other => other,
         }
         .into();
+        app.room_switch_confirm = (VIEWS[self.phase] == "room-switch").then(|| "donjon".into());
+        app.calendar_popup = VIEWS[self.phase] == "room-calendar";
+        app.dice_popup = VIEWS[self.phase] == "room-dice";
+        app.fire_until = (VIEWS[self.phase] == "room-gestures")
+            .then(|| std::time::Instant::now() + std::time::Duration::from_secs(120));
+        if app.dice_popup && app.dice_rolls.is_empty() {
+            let at = std::time::Instant::now() - std::time::Duration::from_secs(5);
+            for (name, faces) in [("Geff", vec![3u8]), ("Groki", vec![6, 6, 2]), ("Lunéa", vec![4, 5])] {
+                app.dice_rolls.push(crate::ui_shortcuts::DiceRoll { name: name.into(), faces, at });
+            }
+        }
+        if VIEWS[self.phase] == "room-gestures" {
+            // Frozen a third of the way through, so the capture shows them fully drawn.
+            let at = std::time::Instant::now() - std::time::Duration::from_millis(900);
+            app.gesture_fx = [("dice", "Lunéa", 20), ("log", "Groki", 0), ("clap", "Geff", 0)]
+                .into_iter()
+                .map(|(kind, name, value)| crate::ui_shortcuts::GestureFx {
+                    kind: kind.into(),
+                    name: name.into(),
+                    value,
+                    at,
+                })
+                .collect();
+        } else {
+            app.gesture_fx.clear();
+        }
+        if VIEWS[self.phase] == "room-calendar" {
+            app.addon_panel.preview_planner();
+        }
         if (20..26).contains(&self.phase) {
             app.addon_panel.preview_roster();
             app.addon_panel.preview_tab(self.phase - 20);
+        }
+        app.trophy_popup = VIEWS[self.phase] == "trophies";
+        if app.trophy_popup && app.group.group.members.is_empty() {
+            use crate::group::{Character, Member, Prep, PrepLockout, Profession, Recipe};
+            let hero = |level: u32, trades: &[(&str, u32)], recipes: u64, quests: u64, bosses: u32| Character {
+                level,
+                professions: trades.iter().map(|(n, r)| Profession { name: n.to_string(), rank: *r, max_rank: 300 }).collect(),
+                recipes: (1..=recipes).map(|id| Recipe { id, ..Default::default() }).collect(),
+                prep: Some(Prep {
+                    done: (1..=quests).collect(),
+                    lockouts: vec![PrepLockout { players: 40, killed: bosses, ..Default::default() }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            app.group.group.members = vec![
+                Member { player: "Groki".into(), characters: vec![hero(60, &[("Forge", 300), ("Minage", 280)], 160, 34, 5), hero(24, &[("Couture", 90)], 20, 2, 0)], ..Default::default() },
+                Member { player: "Lunéa".into(), characters: vec![hero(48, &[("Herboristerie", 230), ("Alchimie", 215)], 90, 17, 1)], ..Default::default() },
+                Member { player: "Geff".into(), characters: vec![hero(31, &[("Dépeçage", 120)], 8, 6, 0), hero(14, &[], 0, 0, 0), hero(12, &[], 0, 0, 0)], ..Default::default() },
+                Member { player: "Thalya".into(), characters: vec![hero(9, &[("Cuisine", 40)], 12, 0, 0)], ..Default::default() },
+            ];
+        }
+        if VIEWS[self.phase] == "addon-talents" {
+            app.addon_panel.preview_roster();
+            app.addon_panel.preview_talents();
         }
         if self.phase == 25 {
             app.addon_panel.preview_elsewhere();
@@ -355,7 +417,7 @@ impl RenderCheck {
             app.friend_view.preview_tab(self.phase - 26);
             app.window = "friend".into();
         }
-        if self.phase >= 29 {
+        if (29..35).contains(&self.phase) {
             app.window = "craft".into();
             app.addon_panel.preview_economy();
             let tab = match self.phase {

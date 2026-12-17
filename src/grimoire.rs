@@ -391,6 +391,9 @@ pub struct State {
     /// The character the guide in progress is for (shown in its message).
     guide_for: String,
     pub guide_status: String,
+    /// The specs a guide can be made for, per character: asked once, in the background.
+    specs: Option<(String, Vec<String>, bool)>,
+    specs_pending: Option<(String, mpsc::Receiver<Result<(Vec<String>, bool), String>>)>,
 }
 impl State {
     pub fn busy(&self) -> bool {
@@ -438,7 +441,54 @@ impl State {
     }
     /// Asks the server for the character's Polestar gear guide, in the background.
     /// `guid`: the character's GUID, exact even for two characters of the same name.
-    pub fn request_guide(&mut self, guid: &str, name: &str, spec: &str) {
+    /// The specs the Grimoire can make a guide for, and whether the assistant is plugged in.
+    /// Empty until the server answered (or when it is an older one).
+    pub fn guide_specs(&mut self, guid: &str) -> (Vec<String>, bool) {
+        if let Some((asked, rx)) = &self.specs_pending {
+            match rx.try_recv() {
+                Ok(answer) => {
+                    let (specs, assistant) = answer.unwrap_or_default();
+                    self.specs = Some((asked.clone(), specs, assistant));
+                    self.specs_pending = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.specs_pending = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if let Some((known, specs, assistant)) = &self.specs {
+            if known == guid {
+                return (specs.clone(), *assistant);
+            }
+        }
+        if self.specs_pending.as_ref().is_none_or(|(asked, _)| asked != guid) {
+            if let Some(remote) = self.remote() {
+                let path = format!("/v1/grimoire/specs/{guid}");
+                let (tx, rx) = mpsc::sync_channel(1);
+                let spawned = std::thread::Builder::new().name("taverne-grimoire-specs".into()).spawn(move || {
+                    let _ = tx.send(remote.get(&path).map(|answer| {
+                        let specs = answer["specs"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|s| s.as_str())
+                            .filter(|s| !s.is_empty() && s.len() <= 40 && s.chars().all(|c| c.is_ascii_lowercase()))
+                            .take(12)
+                            .map(String::from)
+                            .collect();
+                        (specs, answer["assistant"].as_bool().unwrap_or(false))
+                    }));
+                });
+                if spawned.is_ok() {
+                    self.specs_pending = Some((guid.to_string(), rx));
+                } else {
+                    self.specs = Some((guid.to_string(), vec![], false));
+                }
+            }
+        }
+        (vec![], false)
+    }
+    /// A guide for `spec`; with a `request`, the assistant chooses and orders the steps.
+    pub fn request_guide(&mut self, guid: &str, name: &str, spec: &str, request: &str) {
         let Some(remote) = self.remote() else {
             self.guide_status = "Grimoire non configuré : clé ou serveur absent.".into();
             return;
@@ -447,15 +497,28 @@ impl State {
             return;
         }
         self.guide_for = name.to_string();
-        let path = format!("/v1/grimoire/polestar/{guid}?type=gear&spec={spec}");
-        let (guid, name) = (guid.to_string(), name.to_string());
+        let request = request.trim().to_string();
+        let path = if request.is_empty() {
+            format!("/v1/grimoire/polestar/{guid}?type=gear&spec={spec}")
+        } else {
+            format!("/v1/grimoire/polestar/{guid}/ask")
+        };
+        let (guid, name, spec) = (guid.to_string(), name.to_string(), spec.to_string());
         let (tx, rx) = mpsc::sync_channel(1);
         let spawned = std::thread::Builder::new().name("taverne-grimoire-guide".into()).spawn(move || {
-            let result = remote.get(&path).and_then(|answer| {
+            let answer = if request.is_empty() {
+                remote.get(&path)
+            } else {
+                remote.post(&path, &serde_json::json!({"spec": spec, "request": request}))
+            };
+            let result = answer.and_then(|answer| {
                 let import = answer["import"].as_str().ok_or("Réponse sans guide.")?.to_string();
                 // Kept on this PC (Guides tab), then copied: a lost clipboard loses nothing.
-                let saved = crate::guides::SavedGuide::from_answer(&guid, &name, &answer["guide"], import.clone(),
+                let mut saved = crate::guides::SavedGuide::from_answer(&guid, &name, &answer["guide"], import.clone(),
                     chrono::Utc::now().timestamp());
+                saved.spec = spec.clone();
+                saved.request = request.chars().take(400).collect();
+                saved.reply = crate::model::clean_text(answer["reply"].as_str().unwrap_or(""), 600);
                 crate::guides::save(&crate::model::data_dir(), &saved)?;
                 Ok((import, answer["steps"].as_u64().unwrap_or(0)))
             });
@@ -730,7 +793,7 @@ mod tests {
     fn real_grimoire_guide() {
         let mut state = State { api: std::env::var("TAVERNE_API").expect("TAVERNE_API"), ..Default::default() };
         assert!(state.reachable());
-        state.request_guide(&std::env::var("TAVERNE_GUIDE_FOR").unwrap_or_else(|_| "groki".into()), "Groki", "protection");
+        state.request_guide(&std::env::var("TAVERNE_GUIDE_FOR").unwrap_or_else(|_| "groki".into()), "Groki", "protection", "");
         let started = Instant::now();
         while state.guide_busy() && started.elapsed() < Duration::from_secs(60) {
             std::thread::sleep(Duration::from_millis(200));

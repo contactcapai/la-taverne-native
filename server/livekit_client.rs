@@ -414,6 +414,7 @@ async fn session(
            ClientMessage::Chat{text,loot}=>{let m=ClientMessage::Chat{text:text.chars().take(1000).collect(),loot};publish(&room,&m).await?;deliver(&m,&id,&profile.name,events);},
            m @ ClientMessage::Image{..}=>{publish(&room,&m).await?;deliver(&m,&id,&profile.name,events);},
            ClientMessage::Cheers=>{publish(&room,&ClientMessage::Cheers).await?;deliver(&ClientMessage::Cheers,&id,&profile.name,events);},
+           m @ ClientMessage::Gesture{..}=>{publish(&room,&m).await?;deliver(&m,&id,&profile.name,events);},
            ClientMessage::ClaimJukebox=>if music.host.is_empty()||music.host==id{music.host=id.clone();music.revision+=1;music.changed_at_ms=now_ms();publish(&room,&ClientMessage::Jukebox{state:music.clone()}).await?;let _=events.try_send(ServerMessage::Jukebox{state:music.clone()});},
            ClientMessage::ReleaseJukebox=>if music.host==id{music.host.clear();music.current=None;music.paused=true;music.revision+=1;publish(&room,&ClientMessage::ReleaseJukebox).await?;let _=events.try_send(ServerMessage::Jukebox{state:music.clone()});if let Some(t)=music_track.take(){let _=room.local_participant().unpublish_track(&t.sid()).await;}},
            ClientMessage::Jukebox{mut state}=>if music.host==id&&state.queue.len()<=QUEUE_LIMIT{state.host=id.clone();state.changed_at_ms=now_ms();state.revision=music.revision+1;music=state;publish(&room,&ClientMessage::Jukebox{state:music.clone()}).await?;let _=events.try_send(ServerMessage::Jukebox{state:music.clone()});},
@@ -451,7 +452,7 @@ async fn session(
            ClientMessage::Jukebox{state}=>if state.queue.len()<=QUEUE_LIMIT&&state.host==sender&&(music.host.is_empty()||music.host==sender&&state.revision>=music.revision||sender<music.host){music=state;let _=events.try_send(ServerMessage::Jukebox{state:music.clone()});},
            ClientMessage::ReleaseJukebox=>if music.host==sender{music.host.clear();music.current=None;music.paused=true;let _=events.try_send(ServerMessage::Jukebox{state:music.clone()});},
            ClientMessage::AddSong{mut song}=>if music.host==id&&music.queue.len()<QUEUE_LIMIT&&remote_song_source(&song.source)&&song.source.len()<2048&&song.title.len()<240{song.by=p.name();music.queue.push(song);music.revision+=1;publish(&room,&ClientMessage::Jukebox{state:music.clone()}).await?;let _=events.try_send(ServerMessage::Jukebox{state:music.clone()});},
-           ClientMessage::Chat{..}|ClientMessage::Image{..}|ClientMessage::Cheers=>deliver_guarded(&mut event_limits,&m,&sender,&p.name(),events,Instant::now()),_=>{}
+           ClientMessage::Chat{..}|ClientMessage::Image{..}|ClientMessage::Cheers|ClientMessage::Gesture{..}=>deliver_guarded(&mut event_limits,&m,&sender,&p.name(),events,Instant::now()),_=>{}
           }}},
           RoomEvent::ConnectionQualityChanged{quality,participant}=>{
             let _=events.try_send(ServerMessage::MediaHealth{participant:participant.identity().to_string(),quality:format!("{quality:?}"),reconnecting:false});
@@ -523,6 +524,15 @@ fn deliver(m: &ClientMessage, id: &str, name: &str, events: &SyncSender<ServerMe
             name: name.into(),
             at_ms: now_ms(),
         },
+        ClientMessage::Gesture { kind, value } if crate::protocol::gesture_valid(kind, *value) => {
+            ServerMessage::Gesture {
+                sender: id.into(),
+                name: name.into(),
+                kind: kind.clone(),
+                value: *value,
+                at_ms: now_ms(),
+            }
+        }
         _ => return,
     };
     let _ = events.try_send(msg);

@@ -138,26 +138,45 @@ impl Workshop {
             )
             .on_hover_text("Métiers et marché · stocks privés, sacs relevés, prix unitaires observés");
             ui.add_space(8.);
-            for (tab, label) in [
-                (0, "Artisanat"),
-                (2, "Hôtel des ventes"),
-                (1, "Courses"),
-                (4, "Favoris"),
-                (5, "Données"),
+            // Icons when the row has room for them; a narrow window keeps the bare labels.
+            let icons = ui.available_width() > 1000.;
+            use crate::ui_shortcuts::Glyph;
+            for (tab, label, icon) in [
+                (0, "Artisanat", Glyph::Anvil),
+                (3, "Artisans", Glyph::Person),
+                (2, "Hôtel des ventes", Glyph::Scales),
+                (1, "Courses", Glyph::Basket),
+                (4, "Favoris", Glyph::Star),
+                (5, "Données", Glyph::Scrolls),
             ] {
                 let text = if tab == 1 && !self.saved.plans.is_empty() {
                     format!("{label} · {}", self.saved.plans.len())
                 } else {
                     label.to_string()
                 };
-                if ui
+                let button = ui
                     .add(
-                        egui::Button::new(text)
+                        egui::Button::new(if icons { format!("         {text}") } else { text })
                             .selected(self.tab == tab)
                             .corner_radius(16),
-                    )
-                    .clicked()
-                {
+                    );
+                let button = if tab == 3 {
+                    button.on_hover_text("Qui sait fabriquer quoi dans le groupe")
+                } else {
+                    button
+                };
+                if icons {
+                    crate::ui_shortcuts::glyph(
+                        ui.painter(),
+                        egui::Rect::from_center_size(
+                            button.rect.left_center() + egui::vec2(20., 0.),
+                            egui::Vec2::splat(21.),
+                        ),
+                        icon,
+                        None,
+                    );
+                }
+                if button.clicked() {
                     self.tab = tab;
                     if tab == 2 {
                         self.market_panel.set_view(MarketView::Prices);
@@ -562,7 +581,7 @@ impl Workshop {
         });
     }
     pub(super) fn sources_ui(&mut self, ui: &mut egui::Ui) {
-        self.market_panel.set_view(MarketView::Sources);
+        self.market_panel.set_data_scope(true);
         atelier::page_header(
             ui,
             Icon::Sources,

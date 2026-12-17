@@ -16,3 +16,31 @@ Donjon : Original premium painterly high-fantasy environment matching the tavern
 Image originale créée le 7 novembre 2026 avec ImageGen intégré (mode génération, fond opaque). Asset final : ui/assets/experience/adventurers-table.png. Utilisé sous un voile sombre sur les panneaux, le catalogue et les réglages.
 
 Prompt : Use case: stylized-concept. Asset type: original background artwork for a French fantasy guild voice-chat desktop application called La Taverne. Create a landscape, painterly dark fantasy adventurer's worktable viewed from directly above. A worn dark oak tabletop, softly faded hand-drawn map fragments and leather at the outer edges, a small brass compass in the lower-right edge, subtle warm amber candlelight falling from the upper-right edge. Deep desaturated teal shadows and warm aged brown wood, fine hand-painted game-art texture. The central two thirds must stay dark, simple, low contrast and spacious so interface lists and text can sit legibly above it. Detailed atmospheric edges, no dominant objects in center. Premium cozy medieval RPG feel, original art without franchise logos. No writing, no letters, no interface, no border, no people, no watermark. Wide composition around 3:2.
+
+## Icônes de l'interface (16 décembre 2026)
+
+`assets/icons/` : douze icônes, six médaillons (`medallions/`), douze gestes (`gestures/`) et un cadre
+(`frame.png`). Images générées par Brice avec ChatGPT à partir de quatre demandes écrites pour La Taverne,
+puis détourées (fond magenta) et découpées par script. Seules les icônes et le médaillon du calendrier sont
+utilisés pour l'instant ; les gestes et le cadre attendent le lot 3.
+
+## Sons des gestes (16 décembre 2026)
+
+`assets/audio/gesture-*.wav` : douze bruitages générés avec ElevenLabs Sound Effects
+(`eleven_text_to_sound_v2`), ramenés en mono à −12 dB. Descriptions et mesures hors dépôt :
+`livrables/audio-propositions/elevenlabs/gestes/MANIFESTE.md`.
+
+## Mur des trophées (16 décembre 2026)
+
+`assets/icons/trophies/` : sept emblèmes, le mur aux étagères (`wall.jpg`) et le panneau du classement
+(`board.png`), images générées par Brice avec ChatGPT, détourées sur fond magenta.
+
+## Objets de décor (16 décembre 2026)
+
+`assets/decor/` : tonneau, ardoise sur chevalet, tableau d'affichage, chandelier, râtelier, coffre. Images
+générées par Brice avec ChatGPT, détourées sur fond magenta. Pas encore utilisées dans l'application.
+
+## Réglettes (16 décembre 2026)
+
+`assets/icons/sliders/` : rainures, remplissages et trois poignées (bouton de laiton, tonneau, chope), images
+générées par Brice avec ChatGPT, détourées sur fond magenta.

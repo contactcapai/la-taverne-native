@@ -224,13 +224,9 @@ impl App {
                         *muted = !*muted;
                     }
                     let mut percent = if *muted { 0. } else { *volume * 100. };
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut percent, 0.0..=150.0)
-                                .suffix(" %")
+                    if crate::ui_shortcuts::slider(ui, &mut percent, 0.0..=150.0, "knob", |s| s.suffix(" %")
                                 .fixed_decimals(0)
-                                .text("Son"),
-                        )
+                                .text("Son"))
                         .on_hover_text("Volume du son de cet écran, chez vous seulement.")
                         .changed()
                     {
@@ -332,12 +328,8 @@ impl App {
                     self.screen_ui.volume * 100.
                 };
                 ui.label("Son");
-                if ui
-                    .add(
-                        egui::Slider::new(&mut percent, 0.0..=150.0)
-                            .suffix(" %")
-                            .fixed_decimals(0),
-                    )
+                if crate::ui_shortcuts::slider(ui, &mut percent, 0.0..=150.0, "knob", |s| s.suffix(" %")
+                            .fixed_decimals(0))
                     .on_hover_text("Volume du son de cet écran, chez vous seulement.")
                     .changed()
                 {

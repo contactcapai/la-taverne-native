@@ -17,6 +17,14 @@ pub struct SavedGuide {
     /// The `!PS1!` string to paste in Polestar (`/polestar import`).
     pub import: String,
     pub steps: Vec<Step>,
+    /// The spec the guide was made for, what the player asked and what the assistant
+    /// answered (all empty for the guides kept before requests existed).
+    #[serde(default)]
+    pub spec: String,
+    #[serde(default)]
+    pub request: String,
+    #[serde(default)]
+    pub reply: String,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Step {
@@ -80,6 +88,9 @@ impl SavedGuide {
             title: text(guide, "title").unwrap_or_else(|| format!("Guide de {name}")),
             import,
             steps,
+            spec: String::new(),
+            request: String::new(),
+            reply: String::new(),
         }
     }
     pub fn date(&self) -> String {

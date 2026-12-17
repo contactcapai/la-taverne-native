@@ -1,11 +1,10 @@
 //! The frame around every screen: tabs at the top, voice and room actions at the bottom.
 use crate::{
-    protocol::ClientMessage,
     ui_theme::{self, pal, Glyph, Tone},
     App, GOLD, MUTED,
 };
 use eframe::egui::{self, RichText};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 impl App {
     /// People in a room, when it is known: the live list once joined, the server's answer before.
@@ -20,7 +19,7 @@ impl App {
             .find(|(key, _)| key == room)
             .map(|(_, people)| people.len())
     }
-    fn open_notebook(&mut self) {
+    pub(crate) fn open_notebook(&mut self) {
         self.selected_card = self.data.roster.selected().cloned();
         self.extras_value = None;
         if let Some(card) = &self.selected_card {
@@ -111,6 +110,19 @@ impl App {
             if ui.button("+ Ajouter par nom de personnage").clicked() {
                 self.selected_card = None;
                 self.window = "character".into();
+            }
+            // Room for the icon is kept by the leading spaces; it is painted over them.
+            let wall = ui
+                .add(egui::Button::new("         Mur des trophées").corner_radius(16))
+                .on_hover_text("Les trophées et le score de chaque joueur du groupe");
+            crate::ui_shortcuts::glyph(
+                ui.painter(),
+                egui::Rect::from_center_size(wall.rect.left_center() + egui::vec2(20., 0.), egui::Vec2::splat(21.)),
+                crate::ui_shortcuts::Glyph::Star,
+                None,
+            );
+            if wall.clicked() {
+                self.trophy_popup = !self.trophy_popup;
             }
         });
         ui.add_space(10.);
@@ -374,7 +386,7 @@ impl App {
                         {
                             // Back to the scene, whatever page or dialog was open.
                             self.window.clear();
-                            self.switch_room(room);
+                            self.request_room(room);
                         }
                     }
                     let (bar, _) =
@@ -584,22 +596,17 @@ impl App {
                 let rested = self
                     .last_cheers
                     .is_none_or(|at| at.elapsed() > Duration::from_secs(5));
-                if area
-                    .add_enabled_ui(joined && rested, |ui| {
-                        ui_theme::round_button(ui, Glyph::Mug, "Lever ma chope", Tone::Plain, 48.)
+                // The mug opens the gestures: the raised mug first, then the others.
+                let mug = area
+                    .add_enabled_ui(joined, |ui| {
+                        ui_theme::round_button(ui, Glyph::Mug, "Gestes de taverne", Tone::Plain, 48.)
                     })
                     .inner
-                    .on_hover_text("Lever ma chope")
-                    .on_disabled_hover_text(if joined {
-                        "La chope se repose un instant."
-                    } else {
-                        "Rejoignez d’abord un salon."
-                    })
-                    .clicked()
-                    && self.try_send(ClientMessage::Cheers)
-                {
-                    self.last_cheers = Some(Instant::now());
-                }
+                    .on_hover_text("Gestes de taverne")
+                    .on_disabled_hover_text("Rejoignez d’abord un salon.");
+                egui::Popup::from_toggle_button_response(&mug)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                    .show(|ui| self.gesture_menu(ui, rested));
                 if ui_theme::round_button(
                     &mut area,
                     Glyph::Ear,

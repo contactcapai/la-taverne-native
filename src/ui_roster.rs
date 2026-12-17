@@ -594,9 +594,7 @@ impl App {
                         person.profile.player_id.clone()
                     };
                     let volume = self.data.settings.remote_volumes.entry(key).or_insert(1.);
-                    ui.add(
-                        egui::Slider::new(volume, 0.0..=10.0)
-                            .text("Voix")
+                    crate::ui_shortcuts::slider(ui, volume, 0.0..=10.0, "knob", |s| s.text("Voix")
                             .custom_formatter(|v, _| format!("{:.0} %", v * 100.))
                             .custom_parser(|s| {
                                 s.trim()
@@ -605,8 +603,7 @@ impl App {
                                     .parse::<f64>()
                                     .ok()
                                     .map(|v| v / 100.)
-                            }),
-                    );
+                            }));
                     ui.horizontal(|ui| {
                         if ui.button("Couper").clicked() {
                             *volume = 0.;

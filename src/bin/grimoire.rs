@@ -6,6 +6,7 @@
 //!   grimoire guide <personnage> [--spec protection] [--sortie fichier] [--json fichier]
 //!   grimoire comptes
 //!   grimoire codex [--build 1.60.1.71139] [--essai]   (tables du client Forever, wago.tools)
+//!   grimoire talents [--classe paladin] [--sortie dossier]   (arbres de talents, ForeverDB.net)
 //! Server: TAVERNE_GRIMOIRE_URL (default: the group server) and the personal key, from
 //! TAVERNE_GRIMOIRE_KEY or %LOCALAPPDATA%/LaTaverneNative/grimoire.key.
 #[allow(dead_code)]
@@ -15,6 +16,8 @@ mod addon;
 mod grimoire_ingest;
 #[path = "../codex_wago.rs"]
 mod codex_wago;
+#[path = "../codex_foreverdb.rs"]
+mod codex_foreverdb;
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -204,12 +207,44 @@ fn print_counts(counts: &Value) {
     }
 }
 
+/// Talent trees of every class (or one), from ForeverDB.net, one file per class. About two
+/// minutes a class: the French name of each talent is its own paced call.
+fn talents(args: &[String]) -> Result<(), String> {
+    let folder = option(args, "--sortie").map(PathBuf::from).unwrap_or_else(|| {
+        std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+            .join("LaTaverneNative")
+            .join("codex-cache")
+            .join("foreverdb")
+    });
+    let wanted = option(args, "--classe");
+    let classes: Vec<&str> = match &wanted {
+        Some(class) => vec![*codex_foreverdb::CLASSES
+            .iter()
+            .find(|c| **c == class.to_lowercase())
+            .ok_or_else(|| format!("Classe inconnue. Classes : {}", codex_foreverdb::CLASSES.join(", ")))?],
+        None => codex_foreverdb::CLASSES.to_vec(),
+    };
+    let mut client = codex_foreverdb::Client::new(codex_foreverdb::key()?)?;
+    for class in classes {
+        let trees = codex_foreverdb::class_trees(&mut client, class, chrono::Utc::now().timestamp())?;
+        let count: usize = trees["trees"].as_array().into_iter().flatten()
+            .map(|t| t["talents"].as_array().map_or(0, Vec::len)).sum();
+        let file = codex_foreverdb::write(&folder, class, &trees)?;
+        println!("{class:<8} {count:>3} talents, build {} → {}", trees["build"].as_str().unwrap_or("?"), file.display());
+    }
+    println!("{} appels à ForeverDB.net. Data from ForeverDB.net (https://foreverdb.net).", client.calls);
+    Ok(())
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("ingerer") => ingest(&args),
         Some("envoyer") => send(&args),
         Some("codex") => codex(&args),
+        Some("talents") => talents(&args),
         Some("etat") => {
             let who = args.get(1).ok_or("grimoire etat <personnage>")?;
             let state = Api::from_env()?.get(&format!("/v1/grimoire/state/{who}"))?;

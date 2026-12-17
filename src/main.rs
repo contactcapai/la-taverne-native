@@ -46,6 +46,9 @@ mod ui_room;
 mod ui_screen;
 mod ui_season;
 mod ui_shell;
+mod ui_shortcuts;
+mod ui_talents;
+mod trophies;
 mod ui_roster;
 mod ui_splash;
 mod ui_theme;
@@ -231,6 +234,10 @@ struct App {
     people: Vec<Participant>,
     jukebox: JukeboxState,
     jukebox_ui: ui_jukebox::JukeboxUi,
+    /// The song this PC was broadcasting when it left the room, and where it had got to: kept
+    /// so the player can take it up again. The flag says the next start of that song resumes.
+    music_resume: Option<(protocol::Song, u64)>,
+    music_resume_armed: bool,
     music: Option<music::MusicPlayer>,
     sequence: u64,
     capture: Vec<f32>,
@@ -239,6 +246,16 @@ struct App {
     chat_search: String,
     chat_kind: String,
     clear_chat_confirmation: bool,
+    /// The voice room the player asked to move to while connected, until they confirm.
+    room_switch_confirm: Option<String>,
+    /// The month window opened from the room's calendar button.
+    calendar_popup: bool,
+    gesture_fx: Vec<ui_shortcuts::GestureFx>,
+    dice_popup: bool,
+    trophy_popup: bool,
+    trophy_player: String,
+    dice_rolls: Vec<ui_shortcuts::DiceRoll>,
+    fire_until: Option<Instant>,
     loot_input: String,
     companion_search: String,
     character_search: String,
@@ -512,6 +529,14 @@ impl App {
             chat_search: String::new(),
             chat_kind: "all".into(),
             clear_chat_confirmation: false,
+            room_switch_confirm: None,
+            calendar_popup: false,
+            gesture_fx: vec![],
+            dice_popup: false,
+            trophy_popup: false,
+            trophy_player: String::new(),
+            dice_rolls: vec![],
+            fire_until: None,
             loot_input: String::new(),
             companion_search: String::new(),
             character_search: String::new(),
@@ -528,6 +553,8 @@ impl App {
             music_title: String::new(),
             music_results: vec![],
             jukebox_ui: Default::default(),
+            music_resume: None,
+            music_resume_armed: false,
             music_search_worker: None,
             avatar_path: String::new(),
             updates: Default::default(),
@@ -666,6 +693,14 @@ impl App {
         }
         self.audio.remove_music("local-jukebox");
         self.people.clear();
+        if self.jukebox.host == self.identity && !self.identity.is_empty() {
+            if let Some(song) = self.jukebox.current.clone() {
+                if self.jukebox.position_ms >= 10_000 {
+                    self.music_resume = Some((song, self.jukebox.position_ms));
+                    self.music_resume_armed = false;
+                }
+            }
+        }
         self.identity.clear();
         self.jukebox = Default::default();
         self.jukebox_ui = Default::default();
@@ -702,6 +737,18 @@ impl App {
                 self.status =
                     "Connexion perdue. Les tentatives automatiques sont arrêtées : entrez de nouveau dans le salon.".into();
             }
+        }
+    }
+    /// A click on a room tab: moving leaves the current voice room, so a connected player is
+    /// asked first.
+    fn request_room(&mut self, room: &str) {
+        if self.data.settings.room == room {
+            return;
+        }
+        if self.network.is_some() {
+            self.room_switch_confirm = Some(room.into());
+        } else {
+            self.switch_room(room);
         }
     }
     fn switch_room(&mut self, room: &str) {
@@ -953,6 +1000,37 @@ impl App {
                         loot: loot.and_then(|v| serde_json::from_value(v).ok()),
                     });
                 }
+                ServerMessage::Gesture { name, kind, value, at_ms, .. } => {
+                    self.data.chat.add(ChatEntry {
+                        image: None,
+                        room: self.data.settings.room.clone(),
+                        kind: "cheers".into(),
+                        name: name.clone(),
+                        text: ui_shortcuts::gesture_phrase(&kind, value),
+                        at: at_ms,
+                        loot: None,
+                    });
+                    let faces = protocol::dice_faces(&kind, value);
+                    if !faces.is_empty() {
+                        // The dice table keeps the last rolls of the room, whoever threw them.
+                        self.dice_rolls.push(ui_shortcuts::DiceRoll { name: name.clone(), faces, at: Instant::now() });
+                        let extra = self.dice_rolls.len().saturating_sub(12);
+                        self.dice_rolls.drain(..extra);
+                    }
+                    if self.data.settings.gestures_enabled {
+                        if kind == "log" {
+                            // A log on the fire: it burns brighter for three minutes.
+                            self.fire_until = Some(Instant::now() + Duration::from_secs(180));
+                        }
+                        if self.data.settings.cheers_enabled {
+                            if let Some(sound) = ui_shortcuts::gesture_sound(&kind) {
+                                self.play_effect(sound, self.data.settings.cheers_volume);
+                            }
+                        }
+                        self.gesture_fx.retain(|fx| fx.at.elapsed() < ui_shortcuts::GESTURE_TIME);
+                        self.gesture_fx.push(ui_shortcuts::GestureFx { kind, name, value, at: Instant::now() });
+                    }
+                }
                 ServerMessage::Cheers { name, at_ms, .. } => {
                     self.notice = format!("{name} lève sa chope. Santé !");
                     self.notice_until = Some(Instant::now() + Duration::from_millis(4500));
@@ -966,7 +1044,7 @@ impl App {
                         loot: None,
                     });
                     if self.data.settings.cheers_enabled {
-                        self.play_effect("reaction-cheers.wav", self.data.settings.cheers_volume);
+                        self.play_effect("gesture-mug.wav", self.data.settings.cheers_volume);
                     }
                 }
                 ServerMessage::Audio {
@@ -1501,7 +1579,32 @@ impl App {
             Some(self.jukebox.queue.remove(0))
         };
         self.jukebox.position_ms = 0;
+        if self.music_resume_armed {
+            if let (Some(current), Some((song, position))) = (&self.jukebox.current, &self.music_resume) {
+                if ui_jukebox::same_song(current, song) {
+                    self.jukebox.position_ms = *position;
+                    self.music_resume = None;
+                    self.music_resume_armed = false;
+                }
+            }
+        }
         self.jukebox.paused = false;
+        self.play_current();
+        self.publish_music();
+    }
+    /// The PC lecteur moves inside the current song: the decoder restarts at that position and
+    /// the room is told, so everyone hears the same place.
+    pub(crate) fn seek_music(&mut self, position_ms: u64) {
+        if self.identity.is_empty() || self.jukebox.host != self.identity {
+            return;
+        }
+        let Some(song) = self.jukebox.current.as_ref() else {
+            return;
+        };
+        self.jukebox.position_ms = ui_jukebox::seek_target(song.duration, position_ms);
+        self.jukebox.paused = false;
+        self.music = None;
+        self.audio.remove_music("local-jukebox");
         self.play_current();
         self.publish_music();
     }
@@ -1929,10 +2032,14 @@ impl eframe::App for App {
                         self.draw_page(ui);
                     } else {
                         self.draw_room_content(ui);
+                        self.draw_room_shortcuts(ui);
                     }
                 });
         }
         self.draw_window(ctx);
+        self.draw_calendar_popup(ctx);
+        self.draw_dice_popup(ctx);
+        self.draw_trophy_popup(ctx);
         self.draw_screen_windows(ctx);
         self.chat_images.viewer(ctx);
         if let Some(check) = self.render_check.as_mut() {
@@ -1951,6 +2058,37 @@ impl eframe::App for App {
                         if ui.button("Effacer mon historique").clicked() {
                             self.data.chat.clear(&self.data.settings.room);
                             self.clear_chat_confirmation = false;
+                        }
+                    });
+                });
+        }
+        if let Some(target) = self.room_switch_confirm.clone() {
+            let title = |room: &str| if room == "donjon" { "Le Donjon" } else { "La Taverne" };
+            let broadcasting = !self.identity.is_empty()
+                && self.jukebox.host == self.identity
+                && self.jukebox.current.is_some()
+                && !self.jukebox.paused;
+            egui::Window::new("Changer de salon vocal ?")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.label(format!(
+                        "Vous allez quitter le vocal de {} pour rejoindre {}.",
+                        title(&self.data.settings.room),
+                        title(&target)
+                    ));
+                    if broadcasting {
+                        ui.label("Vous diffusez la musique : elle s’arrêtera pour tout le monde.");
+                    }
+                    ui.add_space(6.);
+                    ui.horizontal(|ui| {
+                        if ui.button("Rester ici").clicked() {
+                            self.room_switch_confirm = None;
+                        }
+                        if ui.button("Changer de salon").clicked() {
+                            self.room_switch_confirm = None;
+                            self.switch_room(&target);
                         }
                     });
                 });
@@ -2169,10 +2307,7 @@ impl App {
                                 });
                             });
                             ui.label("Utilisez l’adresse transmise pour votre groupe.");
-                            ui.add(
-                                egui::Slider::new(&mut self.data.settings.master_volume, 0.0..=1.)
-                                    .text("Volume de sortie"),
-                            );
+                            crate::ui_shortcuts::slider(ui, &mut self.data.settings.master_volume, 0.0..=1., "knob", |s| s.text("Volume de sortie"));
                             if ui.button("Enregistrer les réglages").clicked() {
                                 self.sync_settings();
                                 self.status = match self.saver.save_now(&self.data) {
@@ -2310,13 +2445,7 @@ impl App {
                                 &mut self.data.settings.ambience_enabled,
                                 "Activer l’ambiance du salon",
                             );
-                            ui.add(
-                                egui::Slider::new(
-                                    &mut self.data.settings.ambience_volume,
-                                    0.0..=1.,
-                                )
-                                .text("Ambiance"),
-                            );
+                            crate::ui_shortcuts::slider(ui, &mut self.data.settings.ambience_volume, 0.0..=1., "barrel", |s| s.text("Ambiance"));
                             ui_theme::section_heading(ui, "Le décor de saison");
                             select(
                                 ui,
@@ -2340,13 +2469,7 @@ impl App {
                                 &mut self.data.settings.movement_enabled,
                                 "Sons d’arrivée et de départ",
                             );
-                            ui.add(
-                                egui::Slider::new(
-                                    &mut self.data.settings.movement_volume,
-                                    0.0..=1.,
-                                )
-                                .text("Arrivées et départs"),
-                            );
+                            crate::ui_shortcuts::slider(ui, &mut self.data.settings.movement_volume, 0.0..=1., "knob", |s| s.text("Arrivées et départs"));
                             ui.horizontal(|ui| {
                                 if ui.button("Écouter l’arrivée").clicked() {
                                     self.play_effect(
@@ -2363,10 +2486,9 @@ impl App {
                             });
                             ui_theme::section_heading(ui, "À la vôtre");
                             ui.checkbox(&mut self.data.settings.cheers_enabled, "Son des chopes");
-                            ui.add(
-                                egui::Slider::new(&mut self.data.settings.cheers_volume, 0.0..=1.)
-                                    .text("Chopes"),
-                            );
+                            ui.checkbox(&mut self.data.settings.gestures_enabled, "Voir les gestes des compagnons")
+                                .on_hover_text("Bûche dans le feu, dés, bravos… Décoché, ils restent une simple ligne dans le fil du salon.");
+                            crate::ui_shortcuts::slider(ui, &mut self.data.settings.cheers_volume, 0.0..=1., "mug", |s| s.text("Chopes"));
                             if ui.button("Écouter les chopes").clicked() {
                                 self.play_effect(
                                     "reaction-cheers.wav",
@@ -2678,15 +2800,29 @@ fn main() -> eframe::Result {
     } else {
         default_size
     };
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_icon(icon)
+        .with_maximized(
+            std::env::var_os("TAVERNE_NATIVE_RENDER_CHECK").is_none()
+                || std::env::var_os("TAVERNE_NATIVE_RENDER_MAXIMIZED").is_some(),
+        )
+        .with_inner_size(size)
+        .with_min_inner_size([940., 640.]);
+    // Render checks only: `TAVERNE_NATIVE_RENDER_POSITION=x,y` opens the window elsewhere (the
+    // second screen, say) and leaves the keyboard focus where it was.
+    if std::env::var_os("TAVERNE_NATIVE_RENDER_CHECK").is_some() {
+        if let Some((x, y)) = std::env::var("TAVERNE_NATIVE_RENDER_POSITION")
+            .ok()
+            .and_then(|value| {
+                let (x, y) = value.split_once(',')?;
+                Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?))
+            })
+        {
+            viewport = viewport.with_position([x, y]).with_active(false);
+        }
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_icon(icon)
-            .with_maximized(
-                std::env::var_os("TAVERNE_NATIVE_RENDER_CHECK").is_none()
-                    || std::env::var_os("TAVERNE_NATIVE_RENDER_MAXIMIZED").is_some(),
-            )
-            .with_inner_size(size)
-            .with_min_inner_size([940., 640.]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
