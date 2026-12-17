@@ -37,6 +37,38 @@ pub(crate) struct EventLimits {
     image: Option<std::time::Instant>,
     chat: std::collections::VecDeque<std::time::Instant>,
     cheers: Option<std::time::Instant>,
+    gesture: Option<std::time::Instant>,
+}
+/// The classes whose talent trees the Codex holds, by the name the files and the server use.
+pub const CODEX_CLASSES: [&str; 9] = [
+    "warrior", "paladin", "hunter", "rogue", "priest", "shaman", "mage", "warlock", "druid",
+];
+/// The tavern gestures, beyond the raised mug (which keeps its own message so that older
+/// applications still see it). Each travels as its short name.
+pub const GESTURES: [&str; 13] = [
+    "log", "dice", "clap", "toast", "fist", "tomato", "lute", "bell", "sleep", "horn", "coin", "die",
+    "dice3",
+];
+/// The faces (1–6) of a dice gesture, one per die; empty for any other gesture.
+pub fn dice_faces(kind: &str, value: u8) -> Vec<u8> {
+    let count = match kind {
+        "die" => 1,
+        "dice" => 2,
+        "dice3" => 3,
+        _ => return vec![],
+    };
+    (0..count).rev().map(|i| value / 6u8.pow(i) % 6 + 1).collect()
+}
+/// Whether a received gesture is one we know, with a value that makes sense for it.
+pub fn gesture_valid(kind: &str, value: u8) -> bool {
+    GESTURES.contains(&kind)
+        && match kind {
+            "die" => value < 6,
+            "dice" => value < 36,
+            "dice3" => value < 216,
+            "coin" => value < 2,
+            _ => value == 0,
+        }
 }
 impl EventLimits {
     pub(crate) fn accept(
@@ -81,6 +113,16 @@ impl EventLimits {
                     return false;
                 }
                 self.cheers = Some(now);
+                true
+            }
+            ClientMessage::Gesture { .. } => {
+                if self
+                    .gesture
+                    .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(3))
+                {
+                    return false;
+                }
+                self.gesture = Some(now);
                 true
             }
             _ => true,
@@ -289,6 +331,12 @@ pub enum ClientMessage {
         loot: Option<serde_json::Value>,
     },
     Cheers,
+    /// A tavern gesture; `value` carries the draw for the dice (0–35) and the coin (0–1).
+    Gesture {
+        kind: String,
+        #[serde(default)]
+        value: u8,
+    },
     Audio {
         samples: Vec<i16>,
         sequence: u64,
@@ -341,6 +389,13 @@ pub enum ServerMessage {
     Cheers {
         sender: String,
         name: String,
+        at_ms: u64,
+    },
+    Gesture {
+        sender: String,
+        name: String,
+        kind: String,
+        value: u8,
         at_ms: u64,
     },
     Audio {

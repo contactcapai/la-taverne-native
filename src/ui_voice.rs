@@ -67,11 +67,8 @@ impl App {
             if capturing && self.data.settings.speech_gate {ui.small(if self.audio.gate_open(){"Coupe-bruit : ouvert pour la voix"}else{"Coupe-bruit : bruit de fond atténué"});}
             ui.small(RichText::new("Si seul le second niveau chute, comparez avec « Micro brut ». Si les deux varient, vérifiez aussi le micro et ses réglages système.").color(MUTED));
         });
-        ui.add(
-            egui::Slider::new(&mut self.data.settings.microphone_gain, 0.0..=2.0)
-                .text("Volume micro fixe")
-                .suffix(" ×"),
-        );
+        crate::ui_shortcuts::slider(ui, &mut self.data.settings.microphone_gain, 0.0..=2.0, "knob", |s| s.text("Volume micro fixe")
+                .suffix(" ×"));
         self.mic_calibration.poll(
             self.audio.level(),
             self.audio.input_clipping(),
@@ -105,10 +102,7 @@ impl App {
             );
         });
         ui.add_enabled_ui(self.data.settings.speech_gate, |ui| {
-            ui.add(
-                egui::Slider::new(&mut self.data.settings.sensitivity, 0.0..=1.)
-                    .text("Sensibilité à la parole"),
-            );
+            crate::ui_shortcuts::slider(ui, &mut self.data.settings.sensitivity, 0.0..=1., "knob", |s| s.text("Sensibilité à la parole"));
         });
         if ui
             .checkbox(&mut self.monitor, "Écouter ma voix au casque")
@@ -124,10 +118,7 @@ impl App {
         }
         ui.small("Utilisez un casque pour éviter l’écho. Le test fonctionne sans rejoindre un salon et n’enregistre rien.");
         if self.monitor {
-            ui.add(
-                egui::Slider::new(&mut self.data.settings.monitor_volume, 0.0..=1.)
-                    .text("Volume du retour casque"),
-            );
+            crate::ui_shortcuts::slider(ui, &mut self.data.settings.monitor_volume, 0.0..=1., "knob", |s| s.text("Volume du retour casque"));
             ui.small("Ce volume ne change pas ce que vos amis entendent.");
         }
         ui.collapsing("Choisir mon microphone et mon casque", |ui| {
@@ -203,10 +194,7 @@ impl App {
                 }
             });
             ui.add_enabled_ui(self.data.settings.voice_mode != "normal", |ui| {
-                ui.add(
-                    egui::Slider::new(&mut self.data.settings.intensity, 0.0..=1.)
-                        .text("Intensité de l’effet"),
-                );
+                crate::ui_shortcuts::slider(ui, &mut self.data.settings.intensity, 0.0..=1., "knob", |s| s.text("Intensité de l’effet"));
             });
         });
         ui.collapsing("Raccourci micro · bascule ou maintenir pour parler", |ui| {

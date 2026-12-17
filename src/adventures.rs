@@ -5,13 +5,19 @@ use std::{io::Read, path::Path};
 pub const ROLES: [&str; 3] = ["Tank", "Soigneur", "DPS"];
 /// Group sizes of WoW Forever: dungeons (5), Barrow Deeps (10), Hyjal (20), Onyxia (40).
 pub const SIZES: [u32; 4] = [5, 10, 20, 40];
-/// Sign-up status: counted in the roles (« yes »), « maybe », or substitute (« bench »).
-pub const STATUSES: [&str; 3] = ["yes", "maybe", "bench"];
+/// Sign-up status: counted in the roles (« yes »), « maybe », substitute (« bench »), or an
+/// explicit refusal (« no »), which takes no place and gets no reminder.
+pub const STATUSES: [&str; 4] = ["yes", "maybe", "bench", "no"];
+/// Refusals kept per outing, beyond the places.
+pub const DECLINED_MAX: usize = 60;
 /// Extra places for « maybe » and substitutes, beyond the group size.
 pub const EXTRA: usize = 15;
 /// The feature a client announces (`features` in its request) when it understands group sizes
 /// and statuses; without it, the server sends the older view (see `Calendar::legacy_view`).
 pub const FEATURE: &str = "groupes";
+/// Announced by a client that understands the « no » status; the others never receive it
+/// (see `Calendar::without_declined`), because their validation would reject the calendar.
+pub const FEATURE_DECLINE: &str = "refus";
 /// Tanks, healers, damage dealers of a group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Caps {
@@ -86,6 +92,10 @@ impl Outing {
         self.caps.unwrap_or_else(|| Caps::default_for(self.size))
     }
     /// Sign-ups counted in the roles (« yes »).
+    /// Sign-ups that hold a place: everyone except those who answered « no ».
+    pub fn places_taken(&self) -> usize {
+        self.signups.iter().filter(|s| s.status != "no").count()
+    }
     pub fn confirmed(&self) -> impl Iterator<Item = &Signup> {
         self.signups.iter().filter(|s| is_yes(&s.status))
     }
@@ -161,7 +171,8 @@ impl Calendar {
                     || e.notes.chars().any(char::is_control)
                     || !SIZES.contains(&e.size)
                     || e.caps().total() != e.size
-                    || e.signups.len() > e.size as usize + EXTRA
+                    || e.places_taken() > e.size as usize + EXTRA
+                    || e.signups.len() - e.places_taken() > DECLINED_MAX
                     || e.signups.iter().any(|s| {
                         !text(&s.actor, 64)
                             || !text(&s.player, 160)
@@ -279,7 +290,11 @@ impl Calendar {
                         {
                             return Err("Ce rôle est complet. Choisissez un autre rôle, ou inscrivez-vous comme remplaçant.".into());
                         }
-                        if e.signups.len() >= e.size as usize + EXTRA {
+                        if status == "no" {
+                            if e.signups.len() - e.places_taken() >= DECLINED_MAX {
+                                return Err("Trop de réponses sur cette sortie.".into());
+                            }
+                        } else if e.places_taken() >= e.size as usize + EXTRA {
                             return Err("Cette sortie n’a plus de place, même en remplaçant.".into());
                         }
                         e.signups.push(Signup {
@@ -312,6 +327,19 @@ impl Calendar {
     /// What an older client can read: its validation knows only groups of 5 (1 tank, 1 healer,
     /// 3 DPS) with every sign-up counted. Larger outings are left out (it shows them after its
     /// update) and « maybe » or substitute sign-ups are not sent.
+    /// The calendar for a client that knows group sizes but not the « no » status.
+    pub fn without_declined(&self) -> Calendar {
+        Calendar {
+            events: self
+                .events
+                .iter()
+                .map(|e| Outing {
+                    signups: e.signups.iter().filter(|s| s.status != "no").cloned().collect(),
+                    ..e.clone()
+                })
+                .collect(),
+        }
+    }
     pub fn legacy_view(&self) -> Calendar {
         Calendar {
             events: self
@@ -336,7 +364,8 @@ impl Calendar {
             let left = e.starts - now;
             if e.cancelled
                 || left <= 0
-                || !(e.owner == actor || e.signups.iter().any(|s| s.actor == actor))
+                || !(e.owner == actor
+                    || e.signups.iter().any(|s| s.actor == actor && s.status != "no"))
             {
                 continue;
             }
@@ -573,5 +602,62 @@ mod tests {
         assert!(c
             .due_reminders(&friend, start - 600, &mut Default::default())
             .is_empty());
+    }
+    #[test]
+    fn a_refusal_takes_no_place_gets_no_reminder_and_stays_hidden_from_older_clients() {
+        let mut c = Calendar::default();
+        let now = 1_800_000_000;
+        let ids: Vec<String> = (0..7).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        c.apply(
+            &ids[0],
+            "Brice",
+            Action::Create {
+                dungeon: "Brassenoire".into(),
+                starts: now + 1800,
+                notes: String::new(),
+                size: None,
+                caps: None,
+            },
+            now,
+        )
+        .unwrap();
+        let id = c.events[0].id.clone();
+        let join = |c: &Calendar, role: &str, status: &str| Action::Join {
+            id: id.clone(),
+            revision: c.events[0].revision,
+            character: "Reroll".into(),
+            guid: "Player-1".into(),
+            level: 30,
+            role: role.into(),
+            status: Some(status.into()),
+        };
+        // The only tank place is taken, yet a tank can still say no.
+        let a = join(&c, "Tank", "yes");
+        c.apply(&ids[1], "A", a, now).unwrap();
+        let a = join(&c, "Tank", "no");
+        c.apply(&ids[2], "B", a, now).unwrap();
+        let e = &c.events[0];
+        assert_eq!((e.signups.len(), e.places_taken(), e.confirmed().count()), (2, 1, 1));
+        c.validate().unwrap();
+        // No reminder for the one who declined; one for the one who comes.
+        let (comes, declined) = (actor(&ids[1]).unwrap(), actor(&ids[2]).unwrap());
+        assert_eq!(c.due_reminders(&comes, now, &mut Default::default()).len(), 1);
+        assert!(c.due_reminders(&declined, now, &mut Default::default()).is_empty());
+        // Changing one's mind replaces the answer.
+        let a = join(&c, "DPS", "yes");
+        c.apply(&ids[2], "B", a, now).unwrap();
+        assert_eq!(c.events[0].places_taken(), 2);
+        let a = join(&c, "DPS", "no");
+        c.apply(&ids[2], "B", a, now).unwrap();
+        // Clients before the « no » status receive a calendar their validation accepts.
+        let older = c.without_declined();
+        assert_eq!(older.events[0].signups.len(), 1);
+        assert!(older.events[0].signups.iter().all(|s| STATUSES[..3].contains(&s.status.as_str())));
+        assert_eq!(c.legacy_view().events[0].signups.len(), 1);
+        // The stored calendar survives a save and a reload.
+        let text = serde_json::to_string(&c).unwrap();
+        let loaded: Calendar = serde_json::from_str(&text).unwrap();
+        loaded.validate().unwrap();
+        assert_eq!(loaded.events[0].signups.len(), 2);
     }
 }

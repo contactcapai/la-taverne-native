@@ -128,7 +128,27 @@ impl App {
         let screen_status = crate::screen::status();
         let count = self.people.len().min(10);
         let caption = if compact { CAPTION_COMPACT } else { CAPTION };
-        let (columns, rows, side, cell) = roster_layout(ui.available_size(), count, caption);
+        let (mut columns, mut rows, mut side, mut cell) =
+            roster_layout(ui.available_size(), count, caption);
+        // The bonnet sits above each portrait: several rows make room for it, and the row
+        // under a watched screen goes without.
+        let bonnet = (!compact && self.skin() == crate::ui_season::Skin::Noel)
+            .then(|| self.textures.get("bonnet-noel").cloned())
+            .flatten();
+        let mut head = 0.;
+        if bonnet.is_some() && rows > 1 {
+            // As much room as the portraits can give without shrinking by more than a fifth.
+            let plain = side;
+            for room in [34., 24., 12.] {
+                head = room;
+                (columns, rows, side, cell) =
+                    roster_layout(ui.available_size(), count, caption + head);
+                if side >= plain * 0.8 {
+                    break;
+                }
+            }
+        }
+        let caption = caption + head;
         let grid_width = ui.available_width();
         let block = (side + caption) * rows as f32 + (rows - 1) as f32 * GAP;
         // The circle of companions sits in the middle of the scene.
@@ -175,7 +195,7 @@ impl App {
                 egui::vec2(cell, side + caption),
             );
             let portrait = Rect::from_center_size(
-                egui::pos2(slot.center().x, slot.top() + side / 2.),
+                egui::pos2(slot.center().x, slot.top() + head + side / 2.),
                 egui::Vec2::splat(side),
             )
             .shrink(4.);
@@ -256,6 +276,18 @@ impl App {
                     },
                 ),
             );
+            if let Some(bonnet) = &bonnet {
+                crate::ui_season::bonnet(
+                    ui,
+                    bonnet,
+                    portrait.center(),
+                    radius,
+                    // Never past the top of the scene, nor into the names of the row above.
+                    (portrait.top() - ui.clip_rect().top() - 2.)
+                        .min(if rows > 1 { head + 18. } else { f32::INFINITY })
+                        .max(0.),
+                );
+            }
             if muted {
                 let dot = portrait.center() + egui::vec2(-radius, radius) * 0.72;
                 ui.painter().circle_filled(
@@ -562,9 +594,7 @@ impl App {
                         person.profile.player_id.clone()
                     };
                     let volume = self.data.settings.remote_volumes.entry(key).or_insert(1.);
-                    ui.add(
-                        egui::Slider::new(volume, 0.0..=10.0)
-                            .text("Voix")
+                    crate::ui_shortcuts::slider(ui, volume, 0.0..=10.0, "knob", |s| s.text("Voix")
                             .custom_formatter(|v, _| format!("{:.0} %", v * 100.))
                             .custom_parser(|s| {
                                 s.trim()
@@ -573,8 +603,7 @@ impl App {
                                     .parse::<f64>()
                                     .ok()
                                     .map(|v| v / 100.)
-                            }),
-                    );
+                            }));
                     ui.horizontal(|ui| {
                         if ui.button("Couper").clicked() {
                             *volume = 0.;

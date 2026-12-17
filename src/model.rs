@@ -52,6 +52,9 @@ pub fn clean_text(input: &str, max: usize) -> String {
         .trim()
         .to_owned()
 }
+/// Gain de la musique à la première ouverture : 25 % sur la réglette (0,25 au cube).
+pub const MUSIC_VOLUME_DEFAULT: f32 = 0.015625;
+
 fn clamp(value: f32, default: f32, max: f32) -> f32 {
     if value.is_finite() {
         value.clamp(0.0, max)
@@ -203,11 +206,15 @@ pub struct Settings {
     pub ambience_enabled: bool,
     pub movement_enabled: bool,
     pub cheers_enabled: bool,
+    /// Show and hear the other tavern gestures (log in the fire, dice, applause…).
+    pub gestures_enabled: bool,
     pub entrance: String,
     pub auto_connect: bool,
     pub remote_volumes: BTreeMap<String, f32>,
     pub reduced_motion: bool,
     pub character_sort: String,
+    /// "auto" follows the calendar, "off" shows none, otherwise the name of a skin.
+    pub season_skin: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -244,7 +251,7 @@ impl Default for Settings {
             music_ducking: true,
             audio_recovery: true,
             master_volume: 1.0,
-            music_volume: 0.03,
+            music_volume: MUSIC_VOLUME_DEFAULT,
             monitor_volume: 0.4,
             ambience_volume: 0.2,
             movement_volume: 0.5,
@@ -252,11 +259,13 @@ impl Default for Settings {
             ambience_enabled: false,
             movement_enabled: true,
             cheers_enabled: true,
+            gestures_enabled: true,
             entrance: "door".into(),
             auto_connect: false,
             remote_volumes: BTreeMap::new(),
             reduced_motion: false,
             character_sort: "main".into(),
+            season_skin: "auto".into(),
         }
     }
 }
@@ -264,7 +273,7 @@ impl Settings {
     /// Keep the saved value as a linear gain for compatibility. Only the UI
     /// scale changes: low listening levels get more room on the slider.
     pub fn music_volume_percent(&self) -> f64 {
-        (clamp(self.music_volume, 0.03, 1.0) as f64).cbrt() * 100.0
+        (clamp(self.music_volume, MUSIC_VOLUME_DEFAULT, 1.0) as f64).cbrt() * 100.0
     }
     pub fn set_music_volume_percent(&mut self, percent: f64) {
         if percent.is_finite() {
@@ -320,7 +329,7 @@ impl Settings {
             self.mic_presets.pop_last();
         }
         self.master_volume = clamp(self.master_volume, 1.0, 1.0);
-        self.music_volume = clamp(self.music_volume, 0.03, 1.0);
+        self.music_volume = clamp(self.music_volume, MUSIC_VOLUME_DEFAULT, 1.0);
         self.monitor_volume = clamp(self.monitor_volume, 0.4, 1.0);
         self.ambience_volume = clamp(self.ambience_volume, 0.2, 1.0);
         self.movement_volume = clamp(self.movement_volume, 0.5, 1.0);
@@ -1383,8 +1392,9 @@ mod tests {
             assert!((restored.music_volume - saved).abs() < 1e-7);
         }
         let missing: Settings = serde_json::from_str("{}").unwrap();
-        assert_eq!(missing.music_volume, 0.03);
-        assert!((missing.music_volume_percent() - 31.0723).abs() < 0.001);
+        // Première ouverture : la réglette démarre à 25 %.
+        assert_eq!(missing.music_volume, MUSIC_VOLUME_DEFAULT);
+        assert!((missing.music_volume_percent() - 25.0).abs() < 0.001);
     }
     #[test]
     fn music_slider_gives_fine_low_volume_control_and_exact_silence() {
@@ -1403,7 +1413,7 @@ mod tests {
         assert_eq!(settings.music_volume, 1.0);
         settings.music_volume = f32::NAN;
         settings.sanitize();
-        assert_eq!(settings.music_volume, 0.03);
+        assert_eq!(settings.music_volume, MUSIC_VOLUME_DEFAULT);
     }
     fn card(id: u64) -> Card {
         Card {

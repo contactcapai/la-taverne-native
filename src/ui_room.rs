@@ -53,7 +53,7 @@ impl App {
         let rect = ui.max_rect();
         let room = self.data.settings.room.clone();
         let painter = ui.painter_at(rect);
-        if let Some(texture) = self.textures.get(&room) {
+        if let Some(texture) = self.room_texture(&room) {
             let size = texture.size_vec2();
             let scale = (rect.width() / size.x).max(rect.height() / size.y);
             let shown = rect.size() / scale / size;
@@ -78,6 +78,9 @@ impl App {
             shade.add_triangle(i, i + 3, i + 2);
         }
         painter.add(egui::Shape::mesh(shade));
+        if self.skin() == crate::ui_season::Skin::Noel {
+            crate::ui_season::snow(&painter, rect, self.season_clock(ui.ctx(), true));
+        }
 
         let inner = rect.shrink2(egui::vec2(22., 14.));
         let mut content = ui.new_child(
@@ -481,6 +484,7 @@ impl App {
                 .clicked();
             self.chat_images
                 .paste_shortcut(ui.ctx(), response.has_focus() && self.window.is_empty());
+            key_diagnostic(ui, response.has_focus());
             let enter = response.has_focus()
                 && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
             if clicked || enter {
@@ -731,6 +735,47 @@ mod tests {
         }
         for kind in ["message", "image", "loot", ""] {
             assert!(!is_event(kind));
+        }
+    }
+}
+
+/// Diagnostic only, with `TAVERNE_DEBUG_KEYS=<file>`: which key events reach the composer.
+/// Typed text is never written, only its length.
+fn key_diagnostic(ui: &egui::Ui, composer_focused: bool) {
+    use std::io::Write;
+    static PATH: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
+    let Some(path) = PATH.get_or_init(|| std::env::var_os("TAVERNE_DEBUG_KEYS")) else {
+        return;
+    };
+    let line = ui.input(|i| {
+        let events = i
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                egui::Event::Key { key, pressed, repeat, modifiers, .. } => Some(format!(
+                    "Key({key:?},{},{},{modifiers:?})",
+                    if *pressed { "down" } else { "up" },
+                    if *repeat { "repeat" } else { "once" }
+                )),
+                egui::Event::Text(text) => Some(format!("Text(len {})", text.chars().count())),
+                egui::Event::WindowFocused(on) => Some(format!("WindowFocused({on})")),
+                egui::Event::Ime(_) => Some("Ime".to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        (!events.is_empty()).then(|| {
+            format!(
+                "{:.3} window_focused={} composer_focused={composer_focused} modifiers={:?} {}\n",
+                i.time,
+                i.focused,
+                i.modifiers,
+                events.join(" ")
+            )
+        })
+    });
+    if let Some(line) = line {
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = file.write_all(line.as_bytes());
         }
     }
 }

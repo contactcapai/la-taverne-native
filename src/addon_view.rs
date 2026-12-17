@@ -15,6 +15,7 @@ pub(super) struct View {
     dungeon_key: String,
     show_done: bool,
     planner: crate::ui_calendar::Planner,
+    talent_codex: crate::ui_talents::TalentCodex,
     images: RemoteImages,
     previews: NativeItemPreviews,
     portraits: std::collections::BTreeMap<String, egui::TextureHandle>,
@@ -22,8 +23,10 @@ pub(super) struct View {
     guides: Option<(String, u64, Vec<crate::guides::SavedGuide>)>,
     guide_open: usize,
     guide_copied: bool,
+    guide_spec: String,
+    guide_request: String,
     /// Every character of the WoW account, from Polestar.
-    alts: crate::alts::State,
+    pub(super) alts: crate::alts::State,
     /// Preparations published in the group memory, by character GUID, and the group revision
     /// they were read at.
     group_preps: (u64, std::collections::BTreeMap<String, crate::ui_calendar::PrepRow>),
@@ -100,12 +103,179 @@ fn class_label(token: &str) -> String {
     }
     .to_string()
 }
+/// The colour players know each class by.
+fn class_color(token: &str) -> Color32 {
+    let (r, g, b) = match token {
+        "WARRIOR" => (199, 156, 110),
+        "PALADIN" => (245, 140, 186),
+        "HUNTER" => (171, 212, 115),
+        "ROGUE" => (255, 245, 105),
+        "PRIEST" => (240, 240, 240),
+        "SHAMAN" => (70, 150, 235),
+        "MAGE" => (105, 204, 240),
+        "WARLOCK" => (160, 142, 214),
+        "DRUID" => (255, 125, 10),
+        _ => return MUTED,
+    };
+    Color32::from_rgb(r, g, b)
+}
+/// The level in a round medallion ringed by the class colour; the gold arc is the way to the
+/// next level.
+fn level_medallion(ui: &mut egui::Ui, level: u32, progress: Option<f32>, color: Color32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(58.), egui::Sense::hover());
+    let painter = ui.painter();
+    let (centre, radius) = (rect.center(), 26.);
+    painter.circle_filled(centre, radius, Color32::from_rgb(24, 18, 14));
+    painter.circle_stroke(centre, radius, egui::Stroke::new(3.0_f32, Color32::from_rgb(74, 58, 45)));
+    if let Some(progress) = progress.filter(|p| *p > 0.) {
+        let steps = (progress.clamp(0., 1.) * 48.).ceil().max(1.) as usize;
+        let points = (0..=steps)
+            .map(|i| {
+                let angle = std::f32::consts::TAU * progress.clamp(0., 1.) * i as f32 / steps as f32
+                    - std::f32::consts::FRAC_PI_2;
+                centre + radius * Vec2::new(angle.cos(), angle.sin())
+            })
+            .collect();
+        painter.add(egui::Shape::line(points, egui::Stroke::new(3.0_f32, GOLD)));
+    }
+    painter.circle_stroke(centre, radius - 5., egui::Stroke::new(1.5_f32, color));
+    painter.text(
+        centre,
+        egui::Align2::CENTER_CENTER,
+        level.to_string(),
+        crate::ui_theme::fantasy_font(21.),
+        Color32::from_rgb(244, 234, 219),
+    );
+    response
+}
+/// Coloured words on one line, as a single label.
+fn words(ui: &mut egui::Ui, parts: &[(String, Color32)]) {
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    for (i, (text, color)) in parts.iter().enumerate() {
+        job.append(text, if i > 0 { 6. } else { 0. }, egui::TextFormat::simple(font.clone(), *color));
+    }
+    ui.label(job);
+}
+/// « 32 po 85 pa 96 pc », each coin in its metal.
+fn coins(ui: &mut egui::Ui, copper: u64) {
+    let (gold, silver, rest) = (copper / 10_000, copper / 100 % 100, copper % 100);
+    let mut parts = vec![];
+    if gold > 0 {
+        parts.push((format!("{} po", thousands(gold as i64)), Color32::from_rgb(244, 203, 92)));
+    }
+    if gold > 0 || silver > 0 {
+        parts.push((format!("{silver} pa"), Color32::from_rgb(205, 207, 214)));
+    }
+    parts.push((format!("{rest} pc"), Color32::from_rgb(208, 137, 92)));
+    words(ui, &parts);
+}
+/// A small rounded tag, as for a profession and its rank.
+fn chip(ui: &mut egui::Ui, text: &str, rank: &str) {
+    egui::Frame::new()
+        .fill(Color32::from_rgb(60, 46, 36))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(8, 2))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 5.;
+            ui.label(RichText::new(text).small());
+            ui.label(RichText::new(rank).small().color(GOLD));
+        });
+}
 fn panel() -> egui::Frame {
     egui::Frame::new()
         .fill(PANEL)
         .corner_radius(10)
         .inner_margin(12)
         .stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(91, 73, 58)))
+}
+/// One character of the account, as Polestar last saw it.
+fn alt_card(view: &mut View, ui: &mut egui::Ui, a: &crate::alts::Alt, sex: Option<Option<u8>>, height: f32) -> f32 {
+    let tracked = sex.is_some();
+    let color = class_color(&a.class);
+    let mut natural = 0.;
+    panel().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let progress = (a.xp_max > 0).then(|| a.xp as f32 / a.xp_max as f32);
+            let hint = match progress {
+                Some(p) => format!("Niveau {} · {} % vers le niveau suivant", a.level, (p * 100.) as u32),
+                None => format!("Niveau {}", a.level),
+            };
+            if crate::avatars::find(&a.race, &a.class, sex.flatten()).is_some() {
+                if let Some(response) = view.portrait(ui, &a.class, &a.race, sex.flatten(), Vec2::splat(64.)) {
+                    let rect = response.rect;
+                    let painter = ui.painter();
+                    painter.rect_stroke(rect, 8, egui::Stroke::new(1.5_f32, color), egui::StrokeKind::Inside);
+                    // The level, on a small seal at the corner of the portrait.
+                    let seal = rect.right_bottom() - Vec2::splat(7.);
+                    painter.circle_filled(seal, 13., Color32::from_rgb(24, 18, 14));
+                    painter.circle_stroke(seal, 13., egui::Stroke::new(1.5_f32, GOLD));
+                    painter.text(seal, egui::Align2::CENTER_CENTER, a.level.to_string(), crate::ui_theme::fantasy_font(14.), Color32::from_rgb(244, 234, 219));
+                    response.on_hover_text(hint);
+                }
+                ui.add_space(6.);
+            } else {
+                level_medallion(ui, a.level, progress, color).on_hover_text(hint);
+            }
+            ui.add_space(4.);
+            ui.vertical(|ui| {
+                ui.add_space(4.);
+                ui.label(RichText::new(&a.name).font(crate::ui_theme::fantasy_font(21.)).color(GOLD));
+                let mut parts = vec![(class_label(&a.class), color)];
+                if let Some(p) = progress {
+                    parts.push((format!("· {} % du niveau", (p * 100.) as u32), MUTED));
+                }
+                words(ui, &parts);
+            });
+        });
+        ui.add_space(6.);
+        egui::Grid::new(("alt", &a.name, &a.realm)).num_columns(2).spacing([14., 5.]).min_row_height(0.).show(ui, |ui| {
+            let label = |ui: &mut egui::Ui, text: &str| {
+                ui.label(RichText::new(text).color(MUTED).small());
+            };
+            label(ui, "Bourse");
+            coins(ui, a.money);
+            ui.end_row();
+            if !a.zone.is_empty() {
+                label(ui, "Lieu");
+                let mut parts = vec![(a.zone.clone(), ui.visuals().text_color())];
+                if a.resting {
+                    parts.push(("· au repos".into(), Color32::from_rgb(155, 214, 132)));
+                }
+                words(ui, &parts);
+                ui.end_row();
+            }
+            if a.rested > 0 {
+                label(ui, "Repos");
+                ui.label(format!("{} xp en réserve", thousands(a.rested as i64)));
+                ui.end_row();
+            }
+            if let Some(date) = chrono::DateTime::from_timestamp(a.seen, 0).filter(|_| a.seen > 0) {
+                label(ui, "Vu le");
+                ui.label(date.with_timezone(&chrono::Local).format("%d/%m à %H:%M").to_string());
+                ui.end_row();
+            }
+        });
+        if !a.professions.is_empty() {
+            ui.add_space(6.);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
+                for (name, rank) in &a.professions {
+                    chip(ui, name, &rank.to_string());
+                }
+            });
+        }
+        if !tracked {
+            ui.add_space(4.);
+            ui.small(RichText::new("Pas encore relevé par La Taverne").color(MUTED));
+        }
+        natural = ui.min_rect().height();
+        if height > natural + 0.5 {
+            ui.add_space((height - natural - ui.spacing().item_spacing.y).max(0.));
+        }
+    });
+    natural
 }
 pub(super) fn display_name(source: &Source, s: &Snapshot) -> String {
     // The current export records UnitFullName's first value only. The saved-variable
@@ -141,7 +311,27 @@ fn elsewhere_age(captured_at: i64) -> String {
     }
 }
 impl AddonPanel {
-    fn installation_controls(&mut self, ui: &mut egui::Ui, picker_busy: bool) -> Option<PickerKind> {
+    /// `fold` : on the characters page the block closes itself once the addon is up to date.
+    fn installation_controls(&mut self, ui: &mut egui::Ui, picker_busy: bool, fold: bool) -> Option<PickerKind> {
+        let mut browse=None;
+        let settled = fold
+            && self.outdated_addon().is_none()
+            && self.installation.is_none()
+            && self.install_waiting.is_none()
+            && self.install_status.is_empty();
+        if let Some(installed) = self.installed_addon.clone().filter(|_| settled) {
+            let mut inner = None;
+            egui::CollapsingHeader::new(RichText::new(format!("Addon La Taverne {installed} installé dans WoW, à jour")).color(MUTED))
+                .id_salt("addon-install-folded")
+                .show(ui, |ui| inner = self.installation_block(ui, picker_busy));
+            ui.add_space(6.);
+            return inner;
+        }
+        browse = self.installation_block(ui, picker_busy);
+        ui.add_space(8.);
+        browse
+    }
+    fn installation_block(&mut self, ui: &mut egui::Ui, picker_busy: bool) -> Option<PickerKind> {
         let mut browse=None;
         panel().show(ui, |ui| {
             ui.strong("L'addon La Taverne dans votre jeu");
@@ -165,7 +355,6 @@ impl AddonPanel {
             if let Some(folder)=&self.saved.wow_folder { ui.small(format!("Votre WoW : {}",folder.display())); }
             ui.small("Addon inclus dans l'application. Les anciennes versions sont sauvegardées ; vos personnages et les autres addons sont conservés.");
         });
-        ui.add_space(8.);
         browse
     }
     /// Grimoire: personal archive of every capture and of Auctionator's prices, on this PC only.
@@ -262,6 +451,7 @@ impl AddonPanel {
             self.grimoire.api = api.to_string();
         }
         self.view.planner.configure(api, code, player);
+        self.view.talent_codex.configure(api, code);
     }
     pub fn set_identity(&mut self, token: String) {
         self.view.planner.set_token(token);
@@ -269,12 +459,59 @@ impl AddonPanel {
     pub fn calendar_tick(&mut self) -> Vec<crate::adventures::Reminder> {
         self.view.planner.tick()
     }
+    /// The next outing in one line, for the shortcut in the room.
+    pub fn calendar_next_line(&self) -> Option<String> {
+        self.view.planner.next_line()
+    }
+    /// The month window opened from the room. True when a day was clicked: the notebook is
+    /// then set on the calendar page, with that day's outing selected.
+    pub fn calendar_month_popup(&mut self, ui: &mut egui::Ui) -> bool {
+        let picked = self.view.planner.month_popup(ui);
+        if picked {
+            self.view.page = 3;
+        }
+        picked
+    }
+    pub fn open_calendar_page(&mut self) {
+        self.view.page = 3;
+    }
     pub fn show_legacy(&self) -> bool {
         self.view.page == 4
     }
     /// Render checks only.
     pub(crate) fn preview_planner(&mut self) {
         self.view.planner.preview();
+    }
+    /// Render checks only: the character sheet on its talents, with a few points placed by
+    /// row and column (no spell number, as an older capture would have them).
+    pub(crate) fn preview_talents(&mut self) {
+        self.view.page = 1;
+        self.view.tab = 4;
+        let tree = |tab: u32, name: &str, held: &[(u32, u32, u32, u32)]| crate::addon::TalentTree {
+            tab,
+            name: name.into(),
+            points: held.iter().map(|h| h.2).sum(),
+            talents: held
+                .iter()
+                .map(|(tier, column, rank, max_rank)| crate::addon::Talent {
+                    tier: *tier,
+                    column: *column,
+                    rank: *rank,
+                    max_rank: *max_rank,
+                    ..Default::default()
+                })
+                .collect(),
+        };
+        for source in &mut self.saved.sources {
+            if let Some(s) = &mut source.snapshot {
+                s.talents = vec![
+                    tree(1, "Affliction", &[(1, 2, 5, 5), (1, 3, 5, 5), (2, 2, 2, 2), (3, 2, 2, 3)]),
+                    tree(2, "Démonologie", &[(1, 1, 2, 2)]),
+                    tree(3, "Destruction", &[]),
+                ];
+            }
+        }
+        self.rebuild_snapshot_cache();
     }
     pub(crate) fn preview_tab(&mut self, index: usize) {
         self.view.page = if index < 3 {
@@ -299,9 +536,28 @@ impl AddonPanel {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Carnet d’aventures").font(crate::ui_theme::fantasy_font(24.)).color(GOLD));
             ui.add_space(8.);
-            for (index, label) in [(0, "Mes personnages"), (2, "Donjons et quêtes"), (3, "Calendrier des sorties"), (4, "Connexion et réglages")] {
+            use crate::ui_shortcuts::Glyph;
+            for (index, label, glyph) in [
+                (0, "Mes personnages", Glyph::Person),
+                (2, "Donjons et quêtes", Glyph::Gate),
+                (3, "Calendrier", Glyph::Calendar),
+                (4, "Réglages", Glyph::Gear),
+            ] {
                 let on = self.view.page == index || (index == 0 && self.view.page == 1);
-                if ui.add(egui::Button::new(label).selected(on).corner_radius(16)).clicked() {
+                // Room for the icon is kept by the leading spaces; it is painted over them.
+                let tab = ui.add(egui::Button::new(format!("         {label}")).selected(on).corner_radius(16));
+                crate::ui_shortcuts::glyph(
+                    ui.painter(),
+                    egui::Rect::from_center_size(tab.rect.left_center() + Vec2::new(20., 0.), Vec2::splat(21.)),
+                    glyph,
+                    None,
+                );
+                let tab = match index {
+                    3 => tab.on_hover_text("Calendrier des sorties"),
+                    4 => tab.on_hover_text("Connexion, addon et réglages"),
+                    _ => tab,
+                };
+                if tab.clicked() {
                     self.view.page = index;
                 }
             }
@@ -327,7 +583,7 @@ impl AddonPanel {
                                 }
                                 apply=self.draw_character_detail(ui,card);
                             } else {
-                                if let Some(kind)=self.installation_controls(ui,picker_busy) { browse=Some(kind); }
+                                if let Some(kind)=self.installation_controls(ui,picker_busy,true) { browse=Some(kind); }
                                 ui.horizontal_wrapped(|ui|{
                                     if ui.add_enabled(self.worker.is_none()&&self.discovery.is_none(),egui::Button::new("Actualiser les relevés")).clicked(){self.refresh_or_discover();}
                                     if self.worker.is_some()||self.discovery.is_some(){ui.spinner();}
@@ -359,7 +615,7 @@ impl AddonPanel {
                             self.view.planner.draw(ui,&chars,&ctx,&names);
                         }
                         _=>{
-                            if let Some(kind)=self.installation_controls(ui,picker_busy) { browse=Some(kind); }
+                            if let Some(kind)=self.installation_controls(ui,picker_busy,false) { browse=Some(kind); }
                             ui.heading("Connexion à WoW");
                             ui.label("Les personnages, sacs et quêtes sont lus sur ce PC.");
                             if ui.add_enabled(!picker_busy,egui::Button::new("Choisir le dossier World of Warcraft")).clicked(){browse=Some(PickerKind::WowFolder);}
@@ -425,26 +681,39 @@ impl AddonPanel {
                 }
                 let chosen = self.view.page == 1 && self.selected.as_ref() == Some(&source.path);
                 let lit = response.hovered() || response.has_focus();
-                ui.painter().rect_filled(
+                // Brice's wood-and-brass frame: full colour when chosen or under the mouse.
+                crate::ui_shortcuts::frame(
+                    ui.painter(),
                     rect,
-                    12.,
-                    if chosen { Color32::from_rgb(59, 45, 35) } else if lit { Color32::from_rgb(53, 40, 31) } else { PANEL },
-                );
-                ui.painter().rect_stroke(
-                    rect,
-                    12.,
-                    egui::Stroke::new(if chosen { 1.6_f32 } else { 1. }, if chosen || lit { GOLD } else { Color32::from_rgb(91, 73, 58) }),
-                    egui::StrokeKind::Inside,
+                    30.,
+                    if chosen { Color32::WHITE } else if lit { Color32::from_gray(225) } else { Color32::from_gray(165) },
                 );
                 let mut inside = ui.new_child(
                     egui::UiBuilder::new()
-                        .max_rect(rect.shrink(10.))
+                        .max_rect(rect.shrink2(Vec2::new(16., 13.)))
                         .layout(egui::Layout::top_down(egui::Align::Center)),
                 );
                 inside.spacing_mut().item_spacing.y = 3.;
-                self.view.portrait(&mut inside, &s.class_name, &s.race, Vec2::splat(72.));
+                self.view.portrait(&mut inside, s.portrait_class(), s.portrait_race(), s.sex, Vec2::splat(72.));
                 inside.add(egui::Label::new(RichText::new(&name).size(16.).color(GOLD)).selectable(false).truncate());
-                inside.add(egui::Label::new(RichText::new(format!("Niv. {} · {} · {}", s.level, s.race, s.class_name)).size(12.5).color(MUTED)).selectable(false).truncate());
+                // The class in its own colour, as in the game, and a bar of that colour on the card.
+                let class = class_color(&s.class_token());
+                ui.painter().rect_filled(
+                    egui::Rect::from_center_size(rect.center_top() + Vec2::new(0., 108.5), Vec2::new(46., 2.)),
+                    1.,
+                    class,
+                );
+                let mut line = egui::text::LayoutJob::default();
+                let part = |color| egui::TextFormat { font_id: egui::FontId::proportional(12.5), color, ..Default::default() };
+                line.append(&format!("Niv. {} · {} · ", s.level, s.race), 0., part(MUTED));
+                line.append(&s.class_name, 0., part(class));
+                inside.add(egui::Label::new(line).selectable(false).truncate());
+                let mut trades = s.professions.iter().filter(|p| p.max_rank > 0).collect::<Vec<_>>();
+                trades.sort_by_key(|p| std::cmp::Reverse(p.rank));
+                if !trades.is_empty() {
+                    let text = trades.iter().take(2).map(|p| format!("{} {}", p.name, p.rank)).collect::<Vec<_>>().join(" · ");
+                    inside.add(egui::Label::new(RichText::new(text).size(12.).color(Color32::from_rgb(229, 217, 201))).selectable(false).truncate());
+                }
                 let rank = if self.saved.main.as_ref() == Some(&source.path) {
                     "Principal"
                 } else if self.saved.main.is_some() {
@@ -452,7 +721,13 @@ impl AddonPanel {
                 } else {
                     "Personnage"
                 };
-                inside.add(egui::Label::new(RichText::new(rank).size(12.).color(if rank == "Principal" { GOLD } else { MUTED })).selectable(false));
+                let seen = match (self.saved.shared.contains(&source.path), self.saved.published.contains(&source.path)) {
+                    (true, true) => " · salon et groupe",
+                    (true, false) => " · partagé au salon",
+                    (false, true) => " · publié au groupe",
+                    (false, false) => "",
+                };
+                inside.add(egui::Label::new(RichText::new(format!("{rank}{seen}")).size(12.).color(if rank == "Principal" { GOLD } else { MUTED })).selectable(false).truncate());
                 if response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{} · {}", s.race, age(s))).clicked() {
                     self.selected = Some(source.path.clone());
                     self.view.page = 1;
@@ -489,7 +764,7 @@ impl AddonPanel {
             ui.set_min_height(150.);
             ui.horizontal(|ui| {
                 self.view
-                    .portrait(ui, &c.class_name, &c.race, Vec2::splat(48.));
+                    .portrait(ui, &c.class_name, &c.race, None, Vec2::splat(48.));
                 ui.vertical(|ui| {
                     ui.strong(RichText::new(&c.name).size(19.).color(GOLD));
                     ui.label(format!("{} · niveau {}", c.class_name, c.level));
@@ -564,7 +839,7 @@ impl AddonPanel {
         };
         ui.horizontal(|ui| {
             self.view
-                .portrait(ui, &s.class_name, &s.race, Vec2::splat(52.));
+                .portrait(ui, s.portrait_class(), s.portrait_race(), s.sex, Vec2::splat(52.));
             ui.vertical(|ui| {
                 ui.heading(RichText::new(display_name(&source, s)).color(GOLD));
                 let spec = s
@@ -609,57 +884,84 @@ impl AddonPanel {
                 });
         }
         ui.add_space(8.);
-        let mut shared = self.saved.shared.contains(&source.path);
-        let can_share = shared || self.saved.shared.len() < 8;
-        if ui.add_enabled(can_share, egui::Checkbox::new(&mut shared, "Partager ce personnage avec les compagnons du salon")).changed() {
-            self.saved.shared.retain(|p| p != &source.path);
-            if shared { self.saved.shared.push(source.path.clone()); }
-            self.save();
-        }
-        if !can_share { ui.small("8 personnages partagés maximum. Retirez-en un pour en choisir un autre."); }
-        if shared {
-            ui.small("Identité, équipement et métiers partagés. Les sacs restent privés.");
-            if ui.checkbox(&mut self.saved.share_quests, "Partager aussi la progression des quêtes de mes personnages partagés").changed() { self.save(); }
-        }
-        let key = format!("{}:{}", s.realm, s.guid);
-        let mut published = self.is_published(&source.path, &key);
-        let can_publish = published
-            || self.saved.published.len() + self.elsewhere().len() < crate::group::MAX_CHARACTERS;
-        if ui
-            .add_enabled(
-                can_publish,
-                egui::Checkbox::new(
-                    &mut published,
-                    "Publier ce personnage dans la mémoire du groupe (visible même hors ligne)",
-                ),
-            )
-            .changed()
-        {
-            self.saved.published.retain(|p| p != &source.path);
-            self.saved.withdrawn.retain(|k| k != &key);
-            if published {
-                self.saved.published.push(source.path.clone());
-            } else {
-                self.withdraw(key);
-            }
-            self.save();
-        }
-        if published {
-            if ui
-                .checkbox(
-                    &mut self.saved.share_prep,
-                    "Partager aussi ma préparation de sortie (quêtes de donjon prises ou faites, verrous, durabilité)",
-                )
-                .on_hover_text("L’organisateur d’une sortie voit qui doit encore prendre les quêtes du donjon, qui est déjà verrouillé et qui doit réparer. Jamais l’or, les sacs ni la banque. Vaut pour tous vos personnages publiés.")
-                .changed()
-            {
-                self.save();
-            }
-            ui.small(format!(
-                "Identité, métiers et {} recette(s) relevée(s) sont conservés sur le serveur du groupe et lisibles par ceux qui ont le code. Jamais les sacs ni l’équipement. Pour retirer : décochez, ou « Tout retirer du serveur » dans Réglages.",
-                s.economy.recipes.len()
-            ));
-        }
+        // One button for everything about sharing: the choices open in a small panel.
+        let (in_room, in_group) = (
+            self.saved.shared.contains(&source.path),
+            self.is_published(&source.path, &format!("{}:{}", s.realm, s.guid)),
+        );
+        let summary = match (in_room, in_group) {
+            (true, true) => "Partage : salon et groupe",
+            (true, false) => "Partage : compagnons du salon",
+            (false, true) => "Partage : mémoire du groupe",
+            (false, false) => "Partage : privé",
+        };
+        let control = ui
+            .add(egui::Button::new(format!("       {summary}")).corner_radius(16))
+            .on_hover_text("Choisir ce que les compagnons voient de ce personnage");
+        crate::ui_shortcuts::glyph(
+            ui.painter(),
+            egui::Rect::from_center_size(control.rect.left_center() + Vec2::new(20., 0.), Vec2::splat(20.)),
+            crate::ui_shortcuts::Glyph::Share,
+            (!in_room && !in_group).then_some(Color32::from_gray(150)),
+        );
+        egui::Popup::from_toggle_button_response(&control)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+            ui.set_width(430.);
+            ui.label(RichText::new("Qui voit ce personnage ?").color(GOLD));
+                let mut shared = self.saved.shared.contains(&source.path);
+                let can_share = shared || self.saved.shared.len() < 8;
+                if ui.add_enabled(can_share, egui::Checkbox::new(&mut shared, "Partager ce personnage avec les compagnons du salon")).changed() {
+                    self.saved.shared.retain(|p| p != &source.path);
+                    if shared { self.saved.shared.push(source.path.clone()); }
+                    self.save();
+                }
+                if !can_share { ui.small("8 personnages partagés maximum. Retirez-en un pour en choisir un autre."); }
+                if shared {
+                    ui.small("Identité, équipement et métiers partagés. Les sacs restent privés.");
+                    if ui.checkbox(&mut self.saved.share_quests, "Partager aussi la progression des quêtes de mes personnages partagés").changed() { self.save(); }
+                }
+                let key = format!("{}:{}", s.realm, s.guid);
+                let mut published = self.is_published(&source.path, &key);
+                let can_publish = published
+                    || self.saved.published.len() + self.elsewhere().len() < crate::group::MAX_CHARACTERS;
+                if ui
+                    .add_enabled(
+                        can_publish,
+                        egui::Checkbox::new(
+                            &mut published,
+                            "Publier ce personnage dans la mémoire du groupe (visible même hors ligne)",
+                        ),
+                    )
+                    .changed()
+                {
+                    self.saved.published.retain(|p| p != &source.path);
+                    self.saved.withdrawn.retain(|k| k != &key);
+                    if published {
+                        self.saved.published.push(source.path.clone());
+                    } else {
+                        self.withdraw(key);
+                    }
+                    self.save();
+                }
+                if published {
+                    if ui
+                        .checkbox(
+                            &mut self.saved.share_prep,
+                            "Partager aussi ma préparation de sortie (quêtes de donjon prises ou faites, verrous, durabilité)",
+                        )
+                        .on_hover_text("L’organisateur d’une sortie voit qui doit encore prendre les quêtes du donjon, qui est déjà verrouillé et qui doit réparer. Jamais l’or, les sacs ni la banque. Vaut pour tous vos personnages publiés.")
+                        .changed()
+                    {
+                        self.save();
+                    }
+                    ui.small(format!(
+                        "Identité, métiers et {} recette(s) relevée(s) sont conservés sur le serveur du groupe et lisibles par ceux qui ont le code. Jamais les sacs ni l’équipement. Pour retirer : décochez, ou « Tout retirer du serveur » dans Réglages.",
+                        s.economy.recipes.len()
+                    ));
+                }
+        });
+        ui.add_space(4.);
         ui.horizontal_wrapped(|ui| {
             for (i, title) in [
                 format!("Équipement ({})", s.equipment.len()),
@@ -937,70 +1239,60 @@ impl AddonPanel {
     }
     /// « Tous les personnages du compte » : Polestar keeps an entry per character played.
     fn draw_alts(&mut self, ui: &mut egui::Ui) {
-        let alts = &self.view.alts;
-        if alts.list.is_empty() {
-            if !alts.error.is_empty() {
-                ui.small(format!("Personnages du compte (Polestar) illisibles : {}", alts.error));
+        let list = self.view.alts.list.clone();
+        if list.is_empty() {
+            if !self.view.alts.error.is_empty() {
+                ui.small(format!("Personnages du compte (Polestar) illisibles : {}", self.view.alts.error));
             }
             return;
         }
-        ui.add_space(4.);
-        ui.heading(format!("Tous les personnages du compte ({})", alts.list.len()));
-        ui.label(RichText::new("Lus dans Polestar, qui note chaque personnage joué, même sans l’addon La Taverne. Privé : rien n’est partagé.").color(MUTED));
-        ui.add_space(6.);
-        let known: std::collections::BTreeSet<String> = self
+        // Characters La Taverne has a relevé of, with the sex it recorded.
+        let known: std::collections::BTreeMap<String, Option<u8>> = self
             .saved
             .sources
             .iter()
             .filter_map(|s| s.snapshot.as_ref())
             // On Forever the « realm » of the relevé is the surname: « Groki » + « Schlingue ».
-            .flat_map(|s| [format!("{} {}", s.name, s.realm).to_lowercase(), format!("{}-{}", s.name, s.realm).to_lowercase(), s.name.to_lowercase()])
+            .flat_map(|s| [format!("{} {}", s.name, s.realm).to_lowercase(), format!("{}-{}", s.name, s.realm).to_lowercase(), s.name.to_lowercase()].map(|k| (k, s.sex)))
             .collect();
-        let total: u64 = alts.list.iter().map(|a| a.money).sum();
-        panel().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::Grid::new("account-alts").num_columns(6).spacing([14., 6.]).striped(true).show(ui, |ui| {
-                for h in ["Personnage", "Niveau", "Or", "Repos", "Où", "Dernière fois"] {
-                    ui.label(RichText::new(h).color(MUTED).small());
-                }
-                ui.end_row();
-                for a in &alts.list {
-                    let tracked = known.contains(&a.name.to_lowercase())
-                        || (!a.realm.is_empty() && known.contains(&format!("{}-{}", a.name, a.realm).to_lowercase()));
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(&a.name).color(GOLD));
-                        let class = class_label(&a.class);
-                        let profs: Vec<String> = a.professions.iter().map(|(n, r)| format!("{n} {r}")).collect();
-                        ui.small(if profs.is_empty() { class } else { format!("{class} · {}", profs.join(", ")) });
-                        if !tracked {
-                            ui.small(RichText::new("pas encore relevé par La Taverne").color(MUTED));
-                        }
-                    });
-                    let xp = if a.xp_max > 0 { format!(" ({} %)", a.xp * 100 / a.xp_max) } else { String::new() };
-                    ui.label(format!("{}{xp}", a.level));
-                    ui.label(money(a.money));
-                    ui.label(if a.rested > 0 {
-                        format!("{}{}", thousands(a.rested as i64), if a.resting { " · au repos" } else { "" })
-                    } else if a.resting {
-                        "au repos".into()
-                    } else {
-                        "—".into()
-                    });
-                    ui.label(&a.zone);
-                    ui.label(
-                        chrono::DateTime::from_timestamp(a.seen, 0)
-                            .map(|d| d.with_timezone(&chrono::Local).format("%d/%m à %H:%M").to_string())
-                            .unwrap_or_default(),
-                    );
-                    ui.end_row();
+        ui.add_space(4.);
+        ui.horizontal_wrapped(|ui| {
+            ui.heading(format!("Tous les personnages du compte ({})", list.len()));
+            ui.add_space(10.);
+            ui.label(RichText::new("Fortune du compte").color(MUTED));
+            coins(ui, list.iter().map(|a| a.money).sum());
+        });
+        ui.label(RichText::new("Lus dans Polestar, qui note chaque personnage joué, même sans l’addon La Taverne. Privé : rien n’est partagé.").color(MUTED));
+        ui.add_space(8.);
+        let count = if ui.available_width() > 1180. { 3 } else if ui.available_width() > 700. { 2 } else { 1 };
+        // Cards of one row share the height of the tallest, as measured on the previous frame.
+        let width = ui.available_width().round() as i32;
+        for (index, row) in list.chunks(count).enumerate() {
+            let id = ui.id().with(("alt-row", index, count, width));
+            let height = ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(0.);
+            let mut tallest: f32 = 0.;
+            ui.columns(count, |cols| {
+                for (i, a) in row.iter().enumerate() {
+                    let sex = known
+                        .get(&a.name.to_lowercase())
+                        .or_else(|| known.get(&format!("{}-{}", a.name, a.realm).to_lowercase()).filter(|_| !a.realm.is_empty()))
+                        .copied();
+                    tallest = tallest.max(alt_card(&mut self.view, &mut cols[i], a, sex, height));
                 }
             });
-            ui.add_space(4.);
-            ui.small(format!("Or de tous les personnages : {}", money(total)));
-        });
-        ui.add_space(8.);
+            if tallest != height {
+                ui.ctx().data_mut(|d| d.insert_temp(id, tallest));
+                ui.ctx().request_repaint();
+            }
+            ui.add_space(8.);
+        }
     }
     fn talents_tab(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
+        let mut note = String::new();
+        let drawn_trees = self.view.talent_codex.draw(ui, s, &mut note);
+        if !note.is_empty() {
+            ui.small(RichText::new(note).color(MUTED));
+        }
         if s.talents.iter().all(|t| t.points == 0) {
             ui.label("Aucun talent dans ce relevé. L’addon La Taverne 0.7 lit les talents de WoW Forever : faites /reload ou déconnectez-vous une fois.");
             return;
@@ -1022,7 +1314,7 @@ impl AddonPanel {
                 ui.small(parts.join(" · "));
             }
         }
-        for tree in s.talents.iter().filter(|t| t.points > 0) {
+        for tree in s.talents.iter().filter(|t| t.points > 0 && !drawn_trees) {
             ui.add_space(6.);
             ui.strong(RichText::new(format!("{} · {} points", tree.name, tree.points)).color(GOLD));
             for t in &tree.talents {
@@ -1121,12 +1413,43 @@ impl AddonPanel {
     fn guides_tab(&mut self, ui: &mut egui::Ui, s: &Snapshot) {
         if self.grimoire.reachable() {
             ui.horizontal_wrapped(|ui| {
+                // Which spec the guide is for: the ones the Grimoire ranks for this class.
+                let (specs, assistant) = self.grimoire.guide_specs(&s.guid);
+                if !specs.contains(&self.view.guide_spec) {
+                    // The capture's own spec when the Grimoire names it the same way.
+                    let mine = s.spec_name().unwrap_or_default().to_lowercase();
+                    self.view.guide_spec = specs
+                        .iter()
+                        .find(|k| **k == mine)
+                        .or(specs.first())
+                        .cloned()
+                        .unwrap_or_else(|| "protection".into());
+                }
+                if specs.len() > 1 {
+                    egui::ComboBox::from_id_salt(("guide-spec", &s.guid))
+                        .selected_text(format!("Spé : {}", self.view.guide_spec))
+                        .show_ui(ui, |ui| {
+                            for spec in &specs {
+                                ui.selectable_value(&mut self.view.guide_spec, spec.clone(), spec);
+                            }
+                        });
+                }
+                if assistant {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.view.guide_request)
+                            .char_limit(400)
+                            .desired_width(ui.available_width().min(420.))
+                            .hint_text("Une demande ? « que des quêtes en solo », « d’abord les armes »…"),
+                    )
+                    .on_hover_text("Facultatif. Avec une demande, la classe, le niveau, les métiers et les étapes possibles du guide sont envoyés à Gemini (Google), sans le nom du personnage. Gemini choisit et ordonne les étapes ; il ne peut en inventer aucune.");
+                }
                 if ui
                     .add_enabled(!self.grimoire.guide_busy(), egui::Button::new("Générer un nouveau guide"))
                     .on_hover_text("Plan d’équipement, réputation et commissions, calculé par le Grimoire à partir du dernier relevé envoyé. Le guide est gardé ici et copié dans le presse-papiers.")
                     .clicked()
                 {
-                    self.grimoire.request_guide(&s.guid, &s.name, "protection");
+                    let (spec, request) = (self.view.guide_spec.clone(), self.view.guide_request.clone());
+                    self.grimoire.request_guide(&s.guid, &s.name, &spec, &request);
                     self.view.guide_copied = false;
                 }
                 if self.grimoire.guide_busy() {
@@ -1181,6 +1504,13 @@ impl AddonPanel {
                 ui.small("Copié. En jeu : /polestar import, coller (Ctrl+V), Importer.");
             }
         });
+        if !guide.request.is_empty() {
+            ui.add_space(4.);
+            ui.label(RichText::new(format!("Votre demande : {}", guide.request)).color(MUTED));
+            if !guide.reply.is_empty() {
+                ui.label(format!("Gemini : {}", guide.reply));
+            }
+        }
         ui.add_space(6.);
         for (n, step) in guide.steps.iter().enumerate() {
             ui.label(RichText::new(format!("{}. {}", n + 1, step.title)).color(GOLD));
@@ -1355,31 +1685,14 @@ impl AddonPanel {
     }
 }
 impl View {
-    fn portrait(&mut self, ui: &mut egui::Ui, class: &str, race: &str, size: Vec2) {
-        let key = if race == "Orc" && class == "Démoniste" {
-            "orc-warlock"
-        } else if race == "Orc" && class == "Guerrier" {
-            "orc-warrior"
-        } else if race == "Tauren" && class == "Druide" {
-            "tauren-druid"
-        } else if race == "Éolide" && class == "Chaman" {
-            "eolide-shaman"
-        } else if race == "Troll" && class == "Chasseur" {
-            "troll-hunter"
-        } else if race == "Mort-vivant" && class == "Voleur" {
-            "undead-rogue"
-        } else {
-            "emblem"
-        };
+    /// The painted portrait of this race, class and sex, or the tavern's emblem.
+    fn portrait(&mut self, ui: &mut egui::Ui, class: &str, race: &str, sex: Option<u8>, size: Vec2) -> Option<egui::Response> {
+        let avatar = crate::avatars::find(race, class, sex);
+        let key = avatar.map_or("emblem", |a| a.key);
         if !self.portraits.contains_key(key) {
-            let bytes: &[u8] = match key {
-                "orc-warlock" => include_bytes!("../assets/avatars/orc-warlock.jpg"),
-                "orc-warrior" => include_bytes!("../assets/avatars/orc-warrior.jpg"),
-                "tauren-druid" => include_bytes!("../assets/avatars/tauren-druid.jpg"),
-                "eolide-shaman" => include_bytes!("../assets/avatars/eolide-shaman.jpg"),
-                "troll-hunter" => include_bytes!("../assets/avatars/troll-hunter.jpg"),
-                "undead-rogue" => include_bytes!("../assets/avatars/undead-rogue.jpg"),
-                _ => include_bytes!("../assets/fantasy-original/tavern-emblem.png"),
+            let bytes: &[u8] = match avatar {
+                Some(a) => a.bytes,
+                None => include_bytes!("../assets/fantasy-original/tavern-emblem.png"),
             };
             if let Ok(image) = crate::remote_images::decode_image(bytes) {
                 self.portraits.insert(
@@ -1389,13 +1702,13 @@ impl View {
                 );
             }
         }
-        if let Some(texture) = self.portraits.get(key) {
+        self.portraits.get(key).map(|texture| {
             ui.add(
                 egui::Image::new(texture)
                     .fit_to_exact_size(size)
                     .corner_radius(8),
-            );
-        }
+            )
+        })
     }
     fn item(&mut self, ui: &mut egui::Ui, item: &addon::ExportItem, size: Vec2) {
         let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());

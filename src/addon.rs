@@ -234,6 +234,13 @@ pub struct Lockout {
     pub extended: bool,
 }
 impl Snapshot {
+    /// Race and class for the portrait: the language-independent token when the addon gave one.
+    pub fn portrait_race(&self) -> &str {
+        if self.race_file.is_empty() { &self.race } else { &self.race_file }
+    }
+    pub fn portrait_class(&self) -> &str {
+        if self.class_file.is_empty() { &self.class_name } else { &self.class_file }
+    }
     /// The class's language-independent token: the addon's (0.7), else from the French or
     /// English class name, masculine or feminine.
     pub fn class_token(&self) -> String {

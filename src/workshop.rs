@@ -533,6 +533,7 @@ impl Workshop {
             0 => request = self.artisanat_ui(ui),
             1 => self.shopping_ui(ui),
             2 => {
+                self.market_panel.set_data_scope(false);
                 let heading_width = (ui.available_width() - 175.).max(240.);
                 ui.horizontal(|ui| {
                     ui.allocate_ui_with_layout(

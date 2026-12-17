@@ -47,6 +47,19 @@ struct App {
     music: MusicService,
 }
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
+/// Talent trees of a class, for the group: the file prepared from ForeverDB.net with
+/// `grimoire talents` and placed beside the state (`<state>.codex/talents-<class>.json`).
+/// The server only reads it: it never calls ForeverDB itself and holds no key for it.
+async fn codex_talents(State(app): State<Arc<App>>, Json(body): Json<Value>) -> ApiResult {
+    app.authenticate(&body).await?;
+    let class = body["class"]
+        .as_str()
+        .and_then(|c| crate::protocol::CODEX_CLASSES.iter().find(|known| **known == c))
+        .ok_or_else(|| error(400, "UNKNOWN_CLASS"))?;
+    let file = app.state_file.with_extension("codex").join(format!("talents-{class}.json"));
+    let bytes = tokio::fs::read(&file).await.map_err(|_| error(404, "CODEX_MISSING"))?;
+    serde_json::from_slice(&bytes).map(Json).map_err(|_| error(503, "CODEX_UNREADABLE"))
+}
 async fn calendar(State(app): State<Arc<App>>, Json(body): Json<Value>) -> ApiResult {
     app.authenticate(&body).await?;
     let action: crate::adventures::Action = serde_json::from_value(body["action"].clone())
@@ -86,10 +99,19 @@ async fn calendar(State(app): State<Arc<App>>, Json(body): Json<Value>) -> ApiRe
     }
     // A client that does not say it understands group sizes (0.7 and earlier) gets the view its
     // validation accepts: outings of 5, counted sign-ups only.
-    let modern = body["features"]
-        .as_array()
-        .is_some_and(|f| f.iter().any(|x| x.as_str() == Some(crate::adventures::FEATURE)));
-    let view = if modern { current.clone() } else { current.legacy_view() };
+    let knows = |feature: &str| {
+        body["features"]
+            .as_array()
+            .is_some_and(|f| f.iter().any(|x| x.as_str() == Some(feature)))
+    };
+    // « Je ne viens pas » (1.2) : seuls les clients qui l'annoncent reçoivent ces réponses.
+    let view = if !knows(crate::adventures::FEATURE) {
+        current.legacy_view()
+    } else if knows(crate::adventures::FEATURE_DECLINE) {
+        current.clone()
+    } else {
+        current.without_declined()
+    };
     Ok(Json(
         serde_json::to_value(&view).map_err(|_| error(500, "CALENDAR_ERROR"))?,
     ))
@@ -129,6 +151,7 @@ fn routes(app: Arc<App>) -> Router {
         .route("/v1/presence", post(presence))
         .route("/v1/character", post(character))
         .route("/v1/calendar", post(calendar))
+        .route("/v1/codex/talents", post(codex_talents))
         .route(
             "/v1/group",
             post(group).layer(DefaultBodyLimit::max(GROUP_BODY_LIMIT)),
@@ -601,6 +624,21 @@ mod tests {
             characters: CharacterService::new(String::new(), String::new()),
             music: MusicService::from_env(),
         })
+    }
+    #[tokio::test]
+    async fn codex_talents_need_the_group_code_a_known_class_and_a_prepared_file() {
+        let file = test_file(&format!("codex-{}.json", uuid::Uuid::new_v4()));
+        let app = test_app(&file);
+        let ask = |code: &str, class: &str| codex_talents(State(app.clone()), Json(json!({"code":code,"class":class})));
+        assert_eq!(ask("wrong", "paladin").await.unwrap_err().0, StatusCode::UNAUTHORIZED);
+        // Only the nine class names: nothing else can name a file.
+        assert_eq!(ask("test-group", "../paladin").await.unwrap_err().0, StatusCode::BAD_REQUEST);
+        assert_eq!(ask("test-group", "paladin").await.unwrap_err().0, StatusCode::NOT_FOUND);
+        let folder = app.state_file.with_extension("codex");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("talents-paladin.json"), br#"{"class":"paladin","trees":[]}"#).unwrap();
+        assert_eq!(ask("test-group", "paladin").await.unwrap().0["class"], "paladin");
+        let _ = std::fs::remove_dir_all(folder);
     }
     #[tokio::test]
     async fn presence_needs_the_group_code_and_shows_only_bounded_identity() {

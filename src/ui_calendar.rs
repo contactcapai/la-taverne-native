@@ -34,7 +34,7 @@ pub fn prep_lines(e: &adventures::Outing, ctx: &PrepContext, now: i64) -> Vec<(S
     let quests = ctx.dungeons.iter().find(|(name, _)| same_place(name, &e.dungeon)).map(|(_, q)| q);
     e.signups
         .iter()
-        .filter(|s| s.status != "bench")
+        .filter(|s| s.status != "bench" && s.status != "no")
         .map(|s| {
             let who = format!("{} (niv. {})", s.character, s.level);
             let Some(prep) = ctx.people.get(&s.guid).and_then(|r| r.prep.as_ref()) else {
@@ -101,10 +101,9 @@ pub struct Planner {
     notes: String,
     create: bool,
     role: String,
-    /// Group size and role caps of the outing being created; sign-up status.
+    /// Group size and role caps of the outing being created.
     size: u32,
     caps: adventures::Caps,
-    status_choice: String,
     character: usize,
     month: chrono::NaiveDate,
     day: Option<chrono::NaiveDate>,
@@ -117,6 +116,10 @@ pub struct Planner {
     pending: (bool, bool),
     next_refresh: Option<Instant>,
     fired: std::collections::BTreeSet<(String, i64)>,
+    /// The group calendar was shown once on its own; afterwards the player's choice stands.
+    group_opened: bool,
+    /// The outing (and revision) whose sign-up already filled the character and role lists.
+    prefilled: Option<(String, u64)>,
 }
 impl Default for Planner {
     fn default() -> Self {
@@ -150,7 +153,6 @@ impl Default for Planner {
             role: "DPS".into(),
             size: 5,
             caps: adventures::Caps::default_for(5),
-            status_choice: "yes".into(),
             character: 0,
             month: today.with_day(1).unwrap(),
             day: None,
@@ -161,6 +163,8 @@ impl Default for Planner {
             pending: (false, false),
             next_refresh: None,
             fired: Default::default(),
+            group_opened: false,
+            prefilled: None,
         }
     }
 }
@@ -218,6 +222,11 @@ impl Planner {
         self.api = api.into();
         self.code = code.into();
         self.player = player.into();
+        // A group is configured: the shared calendar is the one people expect to see first.
+        if !self.group_opened && self.api.starts_with("https://") && !self.code.trim().is_empty() {
+            self.group_opened = true;
+            self.remote = true;
+        }
     }
     /// Render checks only: three outings in the local notebook, never saved.
     pub fn preview(&mut self) {
@@ -249,6 +258,7 @@ impl Planner {
                 caps: None,
             }
         };
+        self.group_opened = true;
         self.remote = false;
         self.local.events = vec![
             outing(
@@ -262,6 +272,7 @@ impl Planner {
                     signup("demo-b", "Morgash", "DPS", 30, "yes"),
                     signup(&me, "Groki", "DPS", 31, "yes"),
                     signup("demo-c", "Thalya", "Soigneur", 29, "maybe"),
+                    signup("demo-f", "Lunéa", "Soigneur", 31, "no"),
                 ],
             ),
             outing(
@@ -287,6 +298,193 @@ impl Planner {
                 vec![signup("demo-e", "Geff", "Tank", 32, "yes")],
             ),
         ];
+    }
+    /// The calendar the page shows: the group's once configured, else the local notebook.
+    fn shown(&self) -> &Calendar {
+        if self.remote {
+            &self.shared
+        } else {
+            &self.local
+        }
+    }
+    /// The next outing in one line, and whether the player answered it, for the room shortcut.
+    pub fn next_line(&self) -> Option<String> {
+        let now = chrono::Utc::now().timestamp();
+        let me = adventures::actor(&self.token).unwrap_or_default();
+        let e = self
+            .shown()
+            .events
+            .iter()
+            .filter(|e| !e.cancelled && e.starts > now)
+            .min_by_key(|e| e.starts)?;
+        let hour = chrono::Local
+            .timestamp_opt(e.starts, 0)
+            .single()
+            .map(|d| d.format("%H:%M").to_string())
+            .unwrap_or_default();
+        Some(format!(
+            "{} {hour} · {} · {}",
+            relative_day(e.starts, now),
+            e.dungeon,
+            my_answer(e, &me).0.to_lowercase()
+        ))
+    }
+    /// The month in a window: every outing of the month, what a day holds on hover. Returns
+    /// true when a day was clicked; its first outing is then the one selected on the page.
+    pub fn month_popup(&mut self, ui: &mut egui::Ui) -> bool {
+        let now = chrono::Utc::now().timestamp();
+        let today = local_date(now);
+        let me = adventures::actor(&self.token).unwrap_or_default();
+        let events = self.shown().events.clone();
+        ui.horizontal(|ui| {
+            if ui.button("‹").on_hover_text("Mois précédent").clicked() {
+                if let Some(d) = self.month.checked_sub_months(chrono::Months::new(1)) {
+                    self.month = d;
+                }
+            }
+            ui.label(
+                RichText::new(format!("{} {}", MONTHS[self.month.month0() as usize], self.month.year()))
+                    .font(crate::ui_theme::fantasy_font(20.))
+                    .color(pal::GOLD),
+            );
+            if ui.button("›").on_hover_text("Mois suivant").clicked() {
+                if let Some(d) = self.month.checked_add_months(chrono::Months::new(1)) {
+                    self.month = d;
+                }
+            }
+            if let Some(first) = today.and_then(|t| t.with_day(1)) {
+                if first != self.month && ui.small_button("Aujourd’hui").clicked() {
+                    self.month = first;
+                }
+            }
+        });
+        ui.small(if self.remote {
+            "Calendrier du groupe. Survolez un jour pour le détail, cliquez pour ouvrir la sortie."
+        } else {
+            "Carnet local. Survolez un jour pour le détail, cliquez pour ouvrir la sortie."
+        });
+        ui.add_space(4.);
+        // A low window (940 × 640) gets shorter days, so the month never covers the action bar.
+        let low = ui.ctx().screen_rect().height() < 760.;
+        let cell = egui::vec2(86., if low { 46. } else { 62. });
+        let offset = self.month.weekday().num_days_from_monday() as i64;
+        let mut picked = None;
+        egui::Grid::new("room-month").num_columns(7).spacing([4., 4.]).show(ui, |ui| {
+            for day in WEEKDAYS {
+                ui.label(RichText::new(day).size(12.5).color(pal::MUTED));
+            }
+            ui.end_row();
+            for index in 0..42 {
+                let d = self.month + chrono::Duration::days(index - offset);
+                if index % 7 == 0 && index >= 28 && d.month() != self.month.month() {
+                    break;
+                }
+                let mut day: Vec<&adventures::Outing> = events
+                    .iter()
+                    .filter(|e| !e.cancelled && local_date(e.starts) == Some(d))
+                    .collect();
+                day.sort_by_key(|e| e.starts);
+                let inside = d.month() == self.month.month();
+                let sense = if day.is_empty() { egui::Sense::hover() } else { egui::Sense::click() };
+                let (rect, response) = ui.allocate_exact_size(cell, sense);
+                let p = ui.painter_at(rect);
+                let hot = response.hovered() && !day.is_empty();
+                p.rect_filled(
+                    rect,
+                    8.,
+                    if hot {
+                        pal::PANEL.gamma_multiply(1.5)
+                    } else if day.is_empty() {
+                        pal::WOOD
+                    } else {
+                        pal::PANEL
+                    },
+                );
+                p.rect_stroke(
+                    rect,
+                    8.,
+                    egui::Stroke::new(1., if today == Some(d) { pal::GOLD } else { pal::LINE }),
+                    egui::StrokeKind::Inside,
+                );
+                p.text(
+                    rect.left_top() + egui::vec2(7., 5.),
+                    egui::Align2::LEFT_TOP,
+                    d.day().to_string(),
+                    egui::FontId::proportional(14.),
+                    if !inside {
+                        pal::LINE
+                    } else if today == Some(d) {
+                        pal::GOLD
+                    } else {
+                        pal::TEXT
+                    },
+                );
+                let lines = if low { 1 } else { 2 };
+                for (line, e) in day.iter().take(lines).enumerate() {
+                    let hour = chrono::Local
+                        .timestamp_opt(e.starts, 0)
+                        .single()
+                        .map(|t| t.format("%H:%M").to_string())
+                        .unwrap_or_default();
+                    let text = p.layout_no_wrap(
+                        format!("{hour} {}", e.dungeon),
+                        egui::FontId::proportional(11.5),
+                        my_answer(e, &me).1,
+                    );
+                    p.with_clip_rect(rect.shrink2(egui::vec2(6., 0.)))
+                        .galley(rect.left_top() + egui::vec2(7., 23. + 14. * line as f32), text, pal::TEXT);
+                }
+                if day.len() > lines {
+                    p.text(
+                        rect.right_top() + egui::vec2(-6., 6.),
+                        egui::Align2::RIGHT_TOP,
+                        format!("+{}", day.len() - lines),
+                        egui::FontId::proportional(11.),
+                        pal::MUTED,
+                    );
+                }
+                if !day.is_empty() {
+                    let response = response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_ui(|ui| {
+                            for e in &day {
+                                let hour = chrono::Local
+                                    .timestamp_opt(e.starts, 0)
+                                    .single()
+                                    .map(|t| t.format("%H:%M").to_string())
+                                    .unwrap_or_default();
+                                ui.label(RichText::new(format!("{hour} · {}", e.dungeon)).color(pal::GOLD));
+                                let (answer, color) = my_answer(e, &me);
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} / {} inscrits · proposée par {} ·",
+                                            e.confirmed().count(),
+                                            e.size,
+                                            e.organizer
+                                        ))
+                                        .color(pal::MUTED),
+                                    );
+                                    ui.label(RichText::new(answer).color(color));
+                                });
+                            }
+                        });
+                    if response.clicked() {
+                        picked = Some(day[0].id.clone());
+                    }
+                }
+                if index % 7 == 6 {
+                    ui.end_row();
+                }
+            }
+        });
+        if picked.is_some() {
+            self.selected = picked;
+            self.day = None;
+            self.month_open = false;
+            return true;
+        }
+        false
     }
     pub fn plan(&mut self, name: &str) {
         self.dungeon = name.into();
@@ -321,7 +519,14 @@ impl Planner {
                             self.status = "Calendrier du groupe actualisé.".into()
                         }
                     }
-                    Err(error) if !quiet => self.status = error,
+                    // A server from before « Je ne viens pas » refuses that status by name.
+                    Err(error) if !quiet => {
+                        self.status = if error.contains("Statut d’inscription inconnu") {
+                            "« Je ne viens pas » arrive avec la prochaine mise à jour du serveur.".into()
+                        } else {
+                            error
+                        }
+                    }
                     Err(_) => {}
                 }
                 false
@@ -403,7 +608,7 @@ impl Planner {
                     || root.password().is_some() || root.query().is_some() || root.fragment().is_some() {return Err("Serveur HTTPS requis".into())}
                 if code.trim().is_empty(){return Err("Renseignez le code du groupe dans les réglages de connexion.".into())}
                 let client=reqwest::blocking::Client::builder().timeout(Duration::from_secs(12)).redirect(reqwest::redirect::Policy::none()).build().map_err(|e|e.to_string())?;
-                let r=client.post(root.join("/v1/calendar").map_err(|e|e.to_string())?).json(&serde_json::json!({"code":code,"token":token,"player":player,"action":action,"features":[adventures::FEATURE]})).send().map_err(|_|"Serveur indisponible. Aucune modification confirmée : actualisez avant de réessayer.".to_string())?;
+                let r=client.post(root.join("/v1/calendar").map_err(|e|e.to_string())?).json(&serde_json::json!({"code":code,"token":token,"player":player,"action":action,"features":[adventures::FEATURE,adventures::FEATURE_DECLINE]})).send().map_err(|_|"Serveur indisponible. Aucune modification confirmée : actualisez avant de réessayer.".to_string())?;
                 let status=r.status();let mut bytes=vec![];r.take(2_000_001).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
                 if bytes.len()>2_000_000{return Err("Réponse trop volumineuse".into())}
                 if !status.is_success(){return Err(if status.as_u16()==404 {"Le serveur doit être mis à jour pour activer le calendrier partagé.".into()}else{
@@ -733,13 +938,7 @@ impl Planner {
                 );
                 // Right side first: its width decides how much room the title keeps.
                 let mut right = rect.right() - 12.;
-                let mine = e.signups.iter().find(|s| s.actor == me);
-                let (mine_text, mine_color) = match mine.map(|s| s.status.as_str()) {
-                    Some("maybe") => ("Peut-être", pal::GOLD),
-                    Some("bench") => ("Remplaçant", pal::GOLD),
-                    Some(_) => ("Je viens", pal::GREEN),
-                    None => ("Pas inscrit", pal::MUTED),
-                };
+                let (mine_text, mine_color) = my_answer(e, &me);
                 let confirmed = e.confirmed().count();
                 let full = confirmed as u32 >= e.size;
                 for (text, color) in [
@@ -870,6 +1069,13 @@ impl Planner {
                     if !e.notes.is_empty() {
                         ui.label(&e.notes);
                     }
+                    // The answer comes first: it must stay in view on a small window.
+                    if !e.cancelled && e.starts > now {
+                        ui.add_space(6.);
+                        self.answer(ui, e, characters, me);
+                        ui.add_space(4.);
+                        ui.separator();
+                    }
                     ui.add_space(6.);
                     let caps = e.caps();
                     for role in adventures::ROLES {
@@ -900,6 +1106,18 @@ impl Planner {
                             ui.label(RichText::new(format!("{title} : {}", names.join(", "))).color(pal::MUTED));
                         }
                     }
+                    let declined = e
+                        .signups
+                        .iter()
+                        .filter(|s| s.status == "no")
+                        .map(|s| s.player.as_str())
+                        .collect::<Vec<_>>();
+                    if !declined.is_empty() {
+                        ui.label(
+                            RichText::new(format!("Ne viennent pas : {}", declined.join(", ")))
+                                .color(pal::MUTED),
+                        );
+                    }
                     if self.remote && !e.cancelled && e.starts > now && !e.signups.is_empty() {
                         egui::CollapsingHeader::new("Préparation")
                             .id_salt(("prep", &e.id))
@@ -912,96 +1130,140 @@ impl Planner {
                                 ui.small("Quêtes, verrous et durabilité de ceux qui partagent leur préparation (Aventures → fiche du personnage). Quêtes lues dans le journal des donjons de ce PC.");
                             });
                     }
-                    ui.add_space(6.);
                     if e.cancelled {
+                        ui.add_space(6.);
                         ui.label("Sortie annulée");
-                        return;
-                    }
-                    if e.starts <= now {
+                    } else if e.starts <= now {
+                        ui.add_space(6.);
                         ui.label("Sortie passée");
-                        return;
                     }
-                    ui.label(RichText::new("Mon inscription").size(12.5).color(pal::MUTED));
-                    ui.horizontal_wrapped(|ui| {
-                        self.character = self.character.min(characters.len().saturating_sub(1));
-                        egui::ComboBox::from_id_salt("outing-character")
-                            .selected_text(
-                                characters
-                                    .get(self.character)
-                                    .map(|c| c.0.as_str())
-                                    .unwrap_or("Importez un personnage"),
-                            )
-                            .show_ui(ui, |ui| {
-                                for (i, c) in characters.iter().enumerate() {
-                                    ui.selectable_value(
-                                        &mut self.character,
-                                        i,
-                                        format!("{} · niv. {}", c.0, c.2),
-                                    );
-                                }
-                            });
-                        egui::ComboBox::from_id_salt("outing-role")
-                            .selected_text(&self.role)
-                            .show_ui(ui, |ui| {
-                                for r in adventures::ROLES {
-                                    ui.selectable_value(&mut self.role, r.into(), r);
-                                }
-                            });
-                        egui::ComboBox::from_id_salt("outing-status")
-                            .selected_text(status_label(&self.status_choice))
-                            .show_ui(ui, |ui| {
-                                for st in adventures::STATUSES {
-                                    ui.selectable_value(&mut self.status_choice, st.into(), status_label(st));
-                                }
-                            });
-                    });
-                    let signed = e.signups.iter().any(|s| s.actor == me);
-                    ui.add_enabled_ui(self.worker.is_none(), |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .add_enabled(
-                                    !characters.is_empty(),
-                                    egui::Button::new(if signed { "Changer mon inscription" } else { "M’inscrire" }),
-                                )
-                                .clicked()
-                            {
-                                if let Some(c) = characters.get(self.character) {
-                                    self.request(Action::Join {
-                                        id: e.id.clone(),
-                                        revision: e.revision,
-                                        character: c.0.clone(),
-                                        guid: c.1.clone(),
-                                        level: c.2,
-                                        role: self.role.clone(),
-                                        status: Some(self.status_choice.clone()),
-                                    });
-                                }
-                            }
-                            if signed && ui.button("Me désinscrire").clicked() {
-                                self.request(Action::Leave {
-                                    id: e.id.clone(),
-                                    revision: e.revision,
-                                });
-                            }
-                            if e.owner == me && ui.small_button("Annuler la sortie…").clicked() {
-                                self.confirm_cancel = Some(e.id.clone());
-                            }
-                            if self.confirm_cancel.as_ref() == Some(&e.id) {
-                                if ui.button("Confirmer l’annulation").clicked() {
-                                    self.request(Action::Cancel {
-                                        id: e.id.clone(),
-                                        revision: e.revision,
-                                    });
-                                    self.confirm_cancel = None;
-                                }
-                                if ui.small_button("Garder").clicked() {
-                                    self.confirm_cancel = None;
-                                }
-                            }
-                        });
-                    });
                 });
             });
+    }
+    /// The player's own answer to an outing: character, role, then one button per answer.
+    fn answer(
+        &mut self,
+        ui: &mut egui::Ui,
+        e: &adventures::Outing,
+        characters: &[(String, String, u32)],
+        me: &str,
+    ) {
+        let mine = e.signups.iter().find(|s| s.actor == me);
+        // Show the answer already given: its character and role, once per revision.
+        let key = (e.id.clone(), e.revision);
+        if self.prefilled.as_ref() != Some(&key) {
+            self.prefilled = Some(key);
+            if let Some(s) = mine.filter(|s| s.status != "no") {
+                self.role = s.role.clone();
+                if let Some(i) = characters
+                    .iter()
+                    .position(|c| c.1 == s.guid || c.0 == s.character)
+                {
+                    self.character = i;
+                }
+            }
+        }
+        ui.label(
+            RichText::new(match mine {
+                Some(s) => format!("Ma réponse : {}", status_label(&s.status)),
+                None => "Ma réponse : pas encore donnée".into(),
+            })
+            .size(12.5)
+            .color(pal::MUTED),
+        );
+        ui.horizontal_wrapped(|ui| {
+            self.character = self.character.min(characters.len().saturating_sub(1));
+            egui::ComboBox::from_id_salt("outing-character")
+                .selected_text(
+                    characters
+                        .get(self.character)
+                        .map(|c| c.0.as_str())
+                        .unwrap_or("Importez un personnage"),
+                )
+                .show_ui(ui, |ui| {
+                    for (i, c) in characters.iter().enumerate() {
+                        ui.selectable_value(
+                            &mut self.character,
+                            i,
+                            format!("{} · niv. {}", c.0, c.2),
+                        );
+                    }
+                });
+            egui::ComboBox::from_id_salt("outing-role")
+                .selected_text(&self.role)
+                .show_ui(ui, |ui| {
+                    for r in adventures::ROLES {
+                        ui.selectable_value(&mut self.role, r.into(), r);
+                    }
+                });
+        });
+        let signed = mine.is_some();
+        let current = mine.map(|s| s.status.clone());
+        ui.add_enabled_ui(self.worker.is_none(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                // One click answers: the button of the current answer stays lit.
+                for status in adventures::STATUSES {
+                    let chosen = current.as_deref() == Some(status);
+                    // Declining needs no character; the other answers do.
+                    let possible = status == "no" || !characters.is_empty();
+                    let hint = match status {
+                        "maybe" => "Pas sûr : vous ne prenez pas de place dans le groupe",
+                        "bench" => "Remplaçant : prêt à venir si une place se libère",
+                        "no" => "L’organisateur voit que vous avez répondu non",
+                        _ => "Vous prenez une place avec ce personnage et ce rôle",
+                    };
+                    if ui
+                        .add_enabled(
+                            possible,
+                            egui::Button::new(status_label(status)).selected(chosen),
+                        )
+                        .on_hover_text(hint)
+                        .clicked()
+                    {
+                        let c = characters.get(self.character).cloned().unwrap_or_else(|| {
+                            (self.player.clone(), "sans-personnage".into(), 1)
+                        });
+                        if !c.0.trim().is_empty() {
+                            self.request(Action::Join {
+                                id: e.id.clone(),
+                                revision: e.revision,
+                                character: c.0,
+                                guid: c.1,
+                                level: c.2,
+                                role: self.role.clone(),
+                                status: Some(status.into()),
+                            });
+                        }
+                    }
+                }
+                if signed
+                    && ui
+                        .small_button("Retirer ma réponse")
+                        .on_hover_text("Vous redevenez « pas inscrit »")
+                        .clicked()
+                {
+                    self.request(Action::Leave {
+                        id: e.id.clone(),
+                        revision: e.revision,
+                    });
+                }
+                if e.owner == me && ui.small_button("Annuler la sortie…").clicked() {
+                    self.confirm_cancel = Some(e.id.clone());
+                }
+                if self.confirm_cancel.as_ref() == Some(&e.id) {
+                    if ui.button("Confirmer l’annulation").clicked() {
+                        self.request(Action::Cancel {
+                            id: e.id.clone(),
+                            revision: e.revision,
+                        });
+                        self.confirm_cancel = None;
+                    }
+                    if ui.small_button("Garder").clicked() {
+                        self.confirm_cancel = None;
+                    }
+                }
+            });
+        });
     }
 }
 const WEEKDAYS: [&str; 7] = ["Lun.", "Mar.", "Mer.", "Jeu.", "Ven.", "Sam.", "Dim."];
@@ -1011,6 +1273,16 @@ const MONTHS: [&str; 12] = [
     "Octobre", "Novembre", "Décembre",
 ];
 /// « Ce soir », « Demain », « Dans 4 jours » : how far an outing is, in local days.
+/// The player's own answer to an outing, as shown everywhere, with its colour.
+fn my_answer(e: &adventures::Outing, me: &str) -> (&'static str, Color32) {
+    match e.signups.iter().find(|s| s.actor == me).map(|s| s.status.as_str()) {
+        Some("maybe") => ("Peut-être", pal::GOLD),
+        Some("bench") => ("Remplaçant", pal::GOLD),
+        Some("no") => ("Je ne viens pas", pal::RED),
+        Some(_) => ("Je viens", pal::GREEN),
+        None => ("Pas inscrit", pal::MUTED),
+    }
+}
 fn relative_day(starts: i64, now: i64) -> String {
     match (local_date(starts), local_date(now)) {
         (Some(day), Some(today)) => match (day - today).num_days() {
@@ -1070,6 +1342,7 @@ fn status_label(status: &str) -> &'static str {
     match status {
         "maybe" => "Peut-être",
         "bench" => "Remplaçant",
+        "no" => "Je ne viens pas",
         _ => "Je viens",
     }
 }

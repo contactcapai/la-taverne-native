@@ -114,7 +114,10 @@ impl Network {
     pub fn send(&self, message: ClientMessage) -> Result<(), String> {
         if matches!(
             &message,
-            ClientMessage::Chat { .. } | ClientMessage::Image { .. } | ClientMessage::Cheers
+            ClientMessage::Chat { .. }
+                | ClientMessage::Image { .. }
+                | ClientMessage::Cheers
+                | ClientMessage::Gesture { .. }
         ) && !self
             .limits
             .lock()
@@ -125,6 +128,8 @@ impl Network {
                 "Patiente cinq secondes entre deux images."
             } else if matches!(&message, ClientMessage::Cheers) {
                 "Patiente cinq secondes avant de trinquer à nouveau."
+            } else if matches!(&message, ClientMessage::Gesture { .. }) {
+                "Patiente trois secondes entre deux gestes."
             } else {
                 "Patiente un instant avant le prochain message."
             }

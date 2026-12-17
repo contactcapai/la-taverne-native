@@ -47,6 +47,8 @@ struct ItemRow {
 
 pub struct MarketPanel {
     view: MarketView,
+    /// Shown under « Données » (records and sources) rather than as the auction house (prices).
+    data_scope: bool,
     preview: bool,
     store: Option<StoreWorker>,
     local: StoreSnapshot,
@@ -103,6 +105,7 @@ impl Default for MarketPanel {
     fn default() -> Self {
         Self {
             view: MarketView::Prices,
+            data_scope: false,
             preview: std::env::var_os("TAVERNE_NATIVE_RENDER_CHECK").is_some(),
             store: None,
             local: StoreSnapshot::default(),
@@ -603,6 +606,16 @@ impl MarketPanel {
         }
     }
 
+    /// The auction house shows prices only; « Données » keeps the records and the sources.
+    /// Each has its own tab in the Atelier, so the same three sub-tabs are no longer repeated.
+    pub fn set_data_scope(&mut self, data: bool) {
+        self.data_scope = data;
+        if data && self.view == MarketView::Prices {
+            self.view = MarketView::Sources;
+        } else if !data {
+            self.view = MarketView::Prices;
+        }
+    }
     pub fn set_view(&mut self, view: MarketView) {
         self.view = view;
     }
@@ -770,11 +783,12 @@ impl MarketPanel {
         }
         // Keep cache expiry and refreshes on time even when the user is idle.
         ui.ctx().request_repaint_after(Duration::from_secs(1));
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.view, MarketView::Prices, "Prix & graphiques");
-            ui.selectable_value(&mut self.view, MarketView::Observations, "Mes relevés");
-            ui.selectable_value(&mut self.view, MarketView::Sources, "Sources");
-        });
+        if self.data_scope {
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.view, MarketView::Sources, "Sources");
+                ui.selectable_value(&mut self.view, MarketView::Observations, "Mes relevés");
+            });
+        }
         if self.view == MarketView::Sources {
             self.sources_ui(ui);
             return;

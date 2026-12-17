@@ -14,6 +14,7 @@ impl Splash {
         ctx: &egui::Context,
         background: &TextureHandle,
         emblem: &TextureHandle,
+        skin: crate::ui_season::Skin,
     ) -> bool {
         if self.finished {
             return false;
@@ -64,6 +65,7 @@ impl Splash {
                 let rect = ui.max_rect();
                 let painter = ui.painter();
                 let center = rect.center();
+                let noel = skin == crate::ui_season::Skin::Noel;
                 let scale = (rect.height() / 820.)
                     .min(rect.width() / 1250.)
                     .clamp(0.65, 1.3);
@@ -138,11 +140,18 @@ impl Splash {
                 painter.text(
                     center + Vec2::new(0., 230. * scale),
                     Align2::CENTER_CENTER,
-                    "Une place vous attend, entre compagnons.",
+                    if noel {
+                        "Joyeux Noël, compagnons : une place vous attend près du feu."
+                    } else {
+                        "Une place vous attend, entre compagnons."
+                    },
                     egui::FontId::proportional(15. * scale),
                     Color32::from_rgb(205, 198, 178),
                 );
-                for n in 0..18 {
+                if noel {
+                    crate::ui_season::snow(painter, rect, f64::from(elapsed));
+                }
+                for n in 0..if noel { 0 } else { 18 } {
                     let x = rect.left() + rect.width() * ((n as f32 * 0.618).fract());
                     let y = rect.bottom()
                         - ((n as f32 * 43. + elapsed * (13. + (n % 4) as f32 * 3.))

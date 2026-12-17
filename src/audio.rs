@@ -36,7 +36,8 @@ impl Default for Controls {
             monitor: false,
             monitor_gain: 0.4,
             master: 1.,
-            music: 0.03,
+            // 25 % sur la réglette : même valeur que model::MUSIC_VOLUME_DEFAULT.
+            music: 0.015625,
             ducking: false,
             local_speech: false,
             volumes: HashMap::new(),
@@ -905,9 +906,7 @@ mod tests {
         engine.push_remote_music("dj", &stereo);
         engine.push_remote("voice", &vec![0.2; 1920]);
         for gain in [0.03, 0.0, 0.027] {
-            if gain != 0.03 {
-                engine.set_music_volume(gain);
-            }
+            engine.set_music_volume(gain);
             let controls = engine.controls.lock().unwrap().clone();
             let mut queues = engine.queues.lock().unwrap();
             assert_eq!(queues.stereo["music:dj"][0], [0.8, -0.4]);

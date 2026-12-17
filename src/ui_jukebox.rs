@@ -14,6 +14,20 @@ pub(crate) struct JukeboxUi {
     pending: Option<(Song, Instant)>,
 }
 
+/// Where a seek lands: inside the song, never in its last two seconds (a decoder that starts
+/// there ends at once). A song of unknown length is left where it is asked.
+pub(crate) fn seek_target(duration_s: u64, position_ms: u64) -> u64 {
+    if duration_s == 0 {
+        return position_ms;
+    }
+    position_ms.min(duration_s.saturating_mul(1000).saturating_sub(2000))
+}
+
+/// The same piece of music, whatever id the queue gave it and however its source was rewritten.
+pub(crate) fn same_song(a: &Song, b: &Song) -> bool {
+    a.title == b.title && a.duration == b.duration
+}
+
 /// A decoder EOF is not proof of a complete song. Keep the current song and
 /// queue on a truncated stream instead of silently discarding the whole playlist.
 pub(crate) fn ended_early(song: Option<&Song>, played_ms: u64) -> bool {
@@ -27,16 +41,12 @@ pub(crate) fn ended_early(song: Option<&Song>, played_ms: u64) -> bool {
 
 fn music_volume_slider(ui: &mut egui::Ui, settings: &mut crate::model::Settings) {
     let mut percent = settings.music_volume_percent();
-    if ui
-        .add(
-            egui::Slider::new(&mut percent, 0.0..=100.0)
-                // Otherwise egui rounds the stored value even without input.
+    if crate::ui_shortcuts::slider(ui, &mut percent, 0.0..=100.0, "barrel", |s| s// Otherwise egui rounds the stored value even without input.
                 .clamping(egui::SliderClamping::Edits)
                 .step_by(0.1)
                 .fixed_decimals(1)
                 .suffix(" %")
-                .text("Mon volume musique"),
-        )
+                .text("Mon volume musique"))
         .on_hover_text("Progression douce pour ajuster précisément la musique à faible volume.")
         .changed()
     {
@@ -159,6 +169,7 @@ impl App {
                         ui.colored_label(GOLD,"Le DJ utilise l’ancien mode YouTube. Il doit passer à la version 0.2.8 pour diffuser uniquement l’audio.");
                     }
                 }
+                let mut seek = None;
                 if let Some(song) = &self.jukebox.current {
                     ui.label(RichText::new(&song.title).size(21.).color(GOLD));
                     let preparing = host && self.music.is_some() && self.jukebox.position_ms == 0;
@@ -193,16 +204,58 @@ impl App {
                         ),
                     );
                     if song.duration > 0 {
-                        ui.add(egui::ProgressBar::new(
-                            (seconds as f32 / song.duration as f32).clamp(0., 1.),
-                        ));
+                        let bar = crate::ui_shortcuts::progress(ui, (seconds as f32 / song.duration as f32).clamp(0., 1.));
+                        if host && self.jukebox_ui.playback_error.is_none() {
+                            // The PC lecteur clicks in the bar to move inside the song.
+                            let bar = ui
+                                .interact(bar.rect, ui.id().with("jukebox-seek"), egui::Sense::click())
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let at = |x: f32| {
+                                let part = ((x - bar.rect.left()) / bar.rect.width().max(1.)).clamp(0., 1.);
+                                (part as f64 * song.duration as f64 * 1000.) as u64
+                            };
+                            if let Some(pointer) = bar.hover_pos() {
+                                bar.clone().on_hover_text_at_pointer(format!(
+                                    "Aller à {}",
+                                    music_time(at(pointer.x) / 1000)
+                                ));
+                            }
+                            if bar.clicked() {
+                                seek = bar.interact_pointer_pos().map(|p| at(p.x));
+                            }
+                        }
                     }
                 } else {
                     ui.label(RichText::new("À vous de choisir le premier morceau").color(GOLD));
                     ui.label("La recherche et votre file d’attente sont juste en dessous.");
                 }
+                if let Some(position) = seek {
+                    self.seek_music(position);
+                }
                 if let Some(error) = &self.jukebox_ui.playback_error {
                     ui.colored_label(Color32::from_rgb(255, 166, 134), error);
+                }
+                // The song this PC was broadcasting when it left the room.
+                if connected && (self.jukebox.host.is_empty() || host) && !self.music_resume_armed {
+                    if let Some((song, position)) = self.music_resume.clone() {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .button(format!(
+                                    "Reprendre « {} » à {}",
+                                    song.title,
+                                    music_time(position / 1000)
+                                ))
+                                .on_hover_text("Le morceau que vous diffusiez en quittant le salon")
+                                .clicked()
+                            {
+                                self.music_resume_armed = true;
+                                self.add_jukebox_song(song);
+                            }
+                            if ui.small_button("Oublier").clicked() {
+                                self.music_resume = None;
+                            }
+                        });
+                    }
                 }
                 ui.horizontal_wrapped(|ui| {
                     if self.jukebox_ui.playback_error.is_some() {
@@ -462,6 +515,19 @@ mod tests {
         assert!(!ended_early(Some(&track(213)), 212_000));
         assert!(!ended_early(Some(&track(213)), 213_000));
     }
+    #[test]
+    fn seeking_stays_inside_the_song_and_resume_recognises_it() {
+        assert_eq!(seek_target(6240, 1_800_000), 1_800_000);
+        assert_eq!(seek_target(6240, 9_999_999), 6_238_000);
+        assert_eq!(seek_target(1, 5_000), 0);
+        assert_eq!(seek_target(0, 42_000), 42_000);
+        let mut again = track(6240);
+        again.id = "another-queue-id".into();
+        again.source = "youtube-audio:abc".into();
+        assert!(same_song(&track(6240), &again));
+        assert!(!same_song(&track(6240), &track(213)));
+    }
+
     #[test]
     fn unknown_duration_and_long_tracks_have_explicit_boundaries() {
         assert!(ended_early(Some(&track(0)), 0));

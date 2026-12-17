@@ -171,4 +171,4 @@ fn date_label(timestamp:i64)->String {
 }
 fn status_label(s:&str)->&str {match s {"done"=>"Terminée","active"=>"En cours","todo"=>"À préparer",_=>"État inconnu"}}
 fn slot_label(slot:u32)->&'static str {match slot {1=>"Tête",2=>"Cou",3=>"Épaules",4=>"Chemise",5=>"Torse",6=>"Taille",7=>"Jambes",8=>"Pieds",9=>"Poignets",10=>"Mains",11|12=>"Anneau",13|14=>"Bijou",15=>"Dos",16=>"Main droite",17=>"Main gauche",18=>"À distance",19=>"Tabard",_=>"Objet"}}
-pub(crate) fn portrait_key(race:&str,class:&str)->&'static str {match(race,class) {("Orc","Démoniste")=>"orc-warlock",("Orc","Guerrier")=>"orc-warrior",("Tauren","Druide")=>"tauren-druid",("Éolide","Chaman")=>"eolide-shaman",("Troll","Chasseur")=>"troll-hunter",("Mort-vivant","Voleur")=>"undead-rogue",_=>"emblem"}}
+pub(crate) fn portrait_key(race:&str,class:&str)->&'static str {crate::avatars::key(race,class,None)}
